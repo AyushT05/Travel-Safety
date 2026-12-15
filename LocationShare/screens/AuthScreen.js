@@ -6,6 +6,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 import * as Linking from 'expo-linking';
+import { completeOAuthFromUrl } from '../lib/oauth';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -68,36 +69,33 @@ export default function AuthScreen() {
     setLoading(false);
   }
 
-async function handleGoogle() {
-  setLoading(true);
-  setError('');
+  async function handleGoogle() {
+    setLoading(true);
+    setError('');
+    try {
+      // Dev build / APK: livetracker://auth-callback. This exact value (or livetracker://**) must be listed under
+      // Supabase > Authentication > URL Configuration > Redirect URLs, otherwise Supabase ignores it and sends the
+      // browser to the Site URL (that is the "localhost:5173" page).
+      const redirectTo = Linking.createURL('auth-callback');
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo, skipBrowserRedirect: true },
+      });
+      if (error) throw error;
 
-  const redirectTo = Linking.createURL('auth-callback');
-
-  const { data, error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo,
-      skipBrowserRedirect: true,
-    },
-  });
-
-  if (error) {
-    setError(error.message);
-    setLoading(false);
-    return;
+      const res = await WebBrowser.openAuthSessionAsync(data?.url, redirectTo);
+      if (res.type === 'success' && res.url) {
+        const done = await completeOAuthFromUrl(res.url);
+        if (!done.ok) setError(done.error);
+      }
+      // 'cancel' / 'dismiss': the user closed the browser; nothing to do. On Android the deep link can also arrive
+      // through the Linking listener in App.js, which completes the same sign-in.
+    } catch (e) {
+      setError(e?.message || 'Google sign-in failed.');
+    } finally {
+      setLoading(false);
+    }
   }
-
-  const res = await WebBrowser.openAuthSessionAsync(
-    data?.url,
-    redirectTo
-  );
-
-  console.log(res);
-  console.log(Linking.createURL('auth-callback'));
-
-  setLoading(false);
-}
 
   function switchMethod(m) { setMethod(m); setError(''); setMessage(''); setOtpSent(false); }
   function switchTab(t) { setTab(t); setError(''); setMessage(''); }

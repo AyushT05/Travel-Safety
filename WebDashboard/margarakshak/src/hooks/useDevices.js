@@ -61,6 +61,13 @@ function toDevice(row, previous = null) {
     updates: (previous?.updates || 0) + 1,
     travelCardId: cardId,
     trail: extendTrail(baseTrail, latlng, row.accuracy),
+    // phone state reported with the fix (null for app builds that do not send it): keep the last known value
+    battery: row.battery_level ?? previous?.battery ?? null,
+    charging: row.battery_level != null ? row.battery_charging ?? null : previous?.charging ?? null,
+    batterySaver: row.battery_level != null ? row.battery_saver ?? null : previous?.batterySaver ?? null,
+    networkType: row.network_type ?? previous?.networkType ?? null,
+    generation: row.network_type != null ? row.cellular_generation ?? null : previous?.generation ?? null,
+    signalBars: row.signal_bars ?? previous?.signalBars ?? null,
     ...getFreshness(row.recorded_at),
   };
 }
@@ -91,7 +98,9 @@ export default function useDevices() {
 
     async function fetchLatestRows() {
       const COLS = "user_id, lat, lon, accuracy, speed, recorded_at, travel_card_id";
-      let { data, error } = await supabase.from("latest_locations_by_card").select(COLS);
+      const DEVICE_COLS = `${COLS}, battery_level, battery_charging, battery_saver, network_type, cellular_generation, signal_bars`;
+      let { data, error } = await supabase.from("latest_locations_by_card").select(DEVICE_COLS);
+      if (error) ({ data, error } = await supabase.from("latest_locations_by_card").select(COLS));   // migration not applied yet
       if (error) {
         console.warn("latest_locations_by_card unavailable, falling back to latest_locations:", error.message);
         ({ data, error } = await supabase.from("latest_locations").select(COLS));

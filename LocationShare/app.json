@@ -28,7 +28,8 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_LOCATION",
         "POST_NOTIFICATIONS",
-        "SEND_SMS"
+        "SEND_SMS",
+        "RECORD_AUDIO"
       ],
       "intentFilters": [
         {
@@ -60,7 +61,17 @@
       "expo-font",
       "expo-status-bar",
       "expo-sqlite",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Margarakshak listens for your secret SOS phrase only while you have voice SOS switched on. Audio is not recorded or uploaded.",
+          "speechRecognitionPermission": "Margarakshak uses speech recognition to detect your secret SOS phrase while voice SOS is on.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ]
     ],
     "extra": {
       "eas": {

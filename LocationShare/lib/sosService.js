@@ -9,7 +9,7 @@ import { flush } from './sync';
 const LIVE_FIX_TIMEOUT_MS = 4000;
 const RELIABLE_ACCURACY_M = 100;
 
-function sosPayload({ user, travelCardId, observedAt, fix }) {
+function sosPayload({ user, travelCardId, observedAt, fix, trigger = null }) {
   return {
     user_id: user.id,
     travel_card_id: travelCardId ?? null,
@@ -19,6 +19,7 @@ function sosPayload({ user, travelCardId, observedAt, fix }) {
     location_accuracy: fix?.accuracy ?? null,
     location_observed_at: fix ? new Date(fix.observedAt).toISOString() : null,
     location_source: fix?.source ?? null, // 'live' | 'last_known' | null
+    trigger,                               // null (button) | 'voice'
   };
 }
 
@@ -38,7 +39,7 @@ async function tryLiveFix(timeoutMs) {
   } catch { return null; }
 }
 
-export async function triggerSos({ user, travelCardId }) {
+export async function triggerSos({ user, travelCardId, trigger = null }) {
   const eventId = Crypto.randomUUID();
   const observedAt = Date.now();
 
@@ -48,17 +49,17 @@ export async function triggerSos({ user, travelCardId }) {
   const lastFix = last ? { ...last, source: 'last_known' } : null;
   await enqueue({
     eventId, kind: 'sos',
-    payload: sosPayload({ user, travelCardId, observedAt, fix: lastFix }),
+    payload: sosPayload({ user, travelCardId, observedAt, fix: lastFix, trigger }),
     nextRetryAt: Date.now() + LIVE_FIX_TIMEOUT_MS + 500,
   });
 
   // 2. Try to improve the position, bounded. Only applies while the row is still queued.
   const live = await tryLiveFix(LIVE_FIX_TIMEOUT_MS);
   if (live) {
-    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: live }));
+    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: live, trigger }));
     if (live.accuracy == null || live.accuracy <= RELIABLE_ACCURACY_M) await saveLastFix(live);
   } else {
-    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: lastFix }));
+    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: lastFix, trigger }));
   }
 
   // 3. Deliver (fire-and-forget; the UI follows progress through the outbox status).

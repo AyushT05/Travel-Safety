@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Animated, StyleSheet } from 'react-native';
+import { View, Animated, StyleSheet, Linking } from 'react-native';
 import { useFonts, Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold, Manrope_800ExtraBold } from '@expo-google-fonts/manrope';
 import { supabase } from './lib/supabase';
 import AuthScreen from './screens/AuthScreen';
@@ -8,6 +8,10 @@ import CreateTravelCard from './screens/CreateTravelCard';
 import ActiveTracking from './screens/ActiveTracking';
 import { stopAllTracking } from './lib/trackingControl';
 import { startSync, onTrackingRejected } from './lib/sync';
+import { completeOAuthFromUrl, isAuthCallbackUrl } from './lib/oauth';
+import { subscribeSession, getSession, resetSession } from './lib/trackingSession';
+import GeofenceBanner from './components/GeofenceBanner';
+import AiNotice from './components/AiNotice';
 import './lib/backgroundTracking'; // registers the background location task at load time
 
 function Splash() {
@@ -34,7 +38,7 @@ export default function App() {
   const [loading, setLoading]     = useState(true);
   const [screen, setScreen]       = useState('home'); // home | create | tracking
   const [activeCard, setActiveCard] = useState(null);
-  const [trackingState, setTrackingState] = useState(null); // persisted tracking state
+  const [session, setSession] = useState(getSession());   // app-level tracking session (survives screen changes)
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -46,6 +50,18 @@ export default function App() {
     });
     return () => subscription.unsubscribe();
   }, []);
+
+  // Google sign-in: Android can deliver the auth-callback deep link here instead of to the browser promise.
+  useEffect(() => {
+    const handle = (url) => { if (isAuthCallbackUrl(url)) completeOAuthFromUrl(url); };
+    Linking.getInitialURL().then(handle).catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => handle(url));
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => subscribeSession(setSession), []);
+  // Signing out ends the sharing session in memory too (the stop of the GPS watchers happens on the Stop button).
+  useEffect(() => { if (!user && getSession().isSharing) resetSession(); }, [user]);
 
   // Start the outbox sync (SOS + location uploads) for as long as someone is signed in.
   useEffect(() => {
@@ -75,8 +91,6 @@ export default function App() {
     <ActiveTracking
       user={user}
       card={activeCard}
-      trackingState={trackingState}
-      onTrackingStateChange={setTrackingState}
       onStop={() => {
         setActiveCard(null);
         setScreen('home');
@@ -84,8 +98,18 @@ export default function App() {
     />
   );
 
+  // While a trip is being shared, the safety analyst's questions and route/geofence alerts must keep arriving on Home
+  // too, not only on the Active Journey screen.
+  const sessionBanner = session.isSharing && session.userId === user.id ? (
+    <View>
+      <GeofenceBanner userId={user.id} isSharing />
+      <AiNotice user={user} travelCardId={session.cardId} isSharing />
+    </View>
+  ) : null;
+
   return (
     <HomeScreen
+      sessionBanner={sessionBanner}
       user={user}
       onCreateCard={() => setScreen('create')}
       onStartTracking={(card) => { setActiveCard(card); setScreen('tracking'); }}

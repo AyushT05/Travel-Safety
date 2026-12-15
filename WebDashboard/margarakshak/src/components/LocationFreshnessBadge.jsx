@@ -10,7 +10,11 @@ const LABELS = {
 export default function LocationFreshnessBadge({ device }) {
   const status = device?.freshnessStatus || "STALE";
   const age = Math.max(0, Number(device?.locationAgeSeconds || 0));
-  const ageLabel = age < 60 ? `${age}s ago` : `${Math.floor(age / 60)}m ago`;
+  const ageLabel =
+    age < 60 ? `${age}s ago`
+    : age < 3600 ? `${Math.floor(age / 60)}m ago`
+    : age < 86400 ? `${Math.floor(age / 3600)}h ${String(Math.floor((age % 3600) / 60)).padStart(2, "0")}m ago`
+    : `${Math.floor(age / 86400)}d ago`;
 
   const styles = {
     LIVE: { background: "#dcfce7", color: "#166534", dot: "#16a34a" },

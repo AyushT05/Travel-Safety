@@ -4,6 +4,9 @@ import { Text } from './Text';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 
+// Older deviation alerts end with "(Progress: 0%).", which only meant the nearest route point was the route's start.
+const clean = (m) => (typeof m === 'string' ? m.replace(/\s*\(\s*Progress:\s*\d+(\.\d+)?\s*%\s*\)\.?/gi, '.').replace(/\.\.+/g, '.').trim() : m);
+
 // Shows the tourist's OPEN geofence alerts (approaching / inside a risk area) while a trip is being
 // shared. The alerts are created by the scoring service; the tourist cannot change them, so
 // "Dismiss" only hides one on this screen.
@@ -38,7 +41,7 @@ export default function GeofenceBanner({ userId, isSharing }) {
     if (!primed.current) return;
     // A modal for the serious ones; the banner below stays either way.
     if (a.severity === 'critical' || a.type === 'geofence_entry' || a.type === 'deviation') {
-      Alert.alert(TITLE[a.type] || 'Safety alert', a.message || 'Check your surroundings and stay alert.');
+      Alert.alert(TITLE[a.type] || 'Safety alert', clean(a.message) || 'Check your surroundings and stay alert.');
     }
   }, []);
 
@@ -94,7 +97,7 @@ export default function GeofenceBanner({ userId, isSharing }) {
             <Ionicons name={a.severity === 'critical' ? 'warning' : 'alert-circle'} size={22} color={c.icon} style={{ marginTop: 1 }} />
             <View style={{ flex: 1 }}>
               <Text style={[s.title, { color: c.text }]}>{TITLE[a.type] || 'Safety alert'}</Text>
-              {!!a.message && <Text style={[s.msg, { color: c.text }]}>{a.message}</Text>}
+              {!!a.message && <Text style={[s.msg, { color: c.text }]}>{clean(a.message)}</Text>}
             </View>
             <TouchableOpacity onPress={() => setDismissed((d) => ({ ...d, [a.id]: true }))} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <Ionicons name="close" size={18} color={c.text} />

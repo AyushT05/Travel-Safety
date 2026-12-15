@@ -3,6 +3,28 @@ import SafetyBadge from "./SafetyBadge";
 
 export default function SafetyPanel({ assessment, onClose }) {
   if (!assessment) return null;
+  if (assessment.pending) {
+    return (
+      <div className="safety-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+        <div className="safety-panel">
+          <div className="safety-panel-header">
+            <div className="safety-panel-title">Safety Assessment</div>
+            <button className="safety-panel-close" onClick={onClose} aria-label="Close">✕</button>
+          </div>
+          <div className="safety-panel-body">
+            <div className="safety-section">
+              <div className="safety-section-title">Assessment in progress</div>
+              <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>
+                The first safety assessment for this trip has not arrived yet. It is calculated from the traveller's
+                phone while they are sharing their location, and usually shows up within a minute. This panel
+                updates by itself.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
   const config = getSafetyConfig(assessment.safety_status);
   const riskFactors = assessment.risk_factors || [];
   const matchedZones = assessment.matched_unsafe_zones || [];

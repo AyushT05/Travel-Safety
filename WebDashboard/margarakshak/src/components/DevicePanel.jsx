@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import DeviceStatusIcons from "./DeviceStatusIcons";
 import { cardForDevice } from "../utils/helpers";
 import SafetyBadge from "./SafetyBadge";
 import TripInsightCard from "./TripInsightCard";
@@ -52,6 +54,20 @@ export default function DevicePanel({
   onToggleLayers,
   mapLayersOpen,
 }) {
+  // The dock grows and shrinks (the AI analysis card is tall). Publish its REAL height so the travel card and the map
+  // layers panel stop above it instead of sliding underneath (theme.css used to assume a fixed 112px).
+  const dockRef = useRef(null);
+  useEffect(() => {
+    const el = dockRef.current;
+    const area = el?.closest(".map-area");
+    if (!el || !area || typeof ResizeObserver === "undefined") return undefined;
+    const publish = () => area.style.setProperty("--dock-h", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    publish();
+    const ro = new ResizeObserver(publish);
+    ro.observe(el);
+    return () => { ro.disconnect(); area.style.removeProperty("--dock-h"); };
+  }, []);
+
   if (!device) return null;
   const card = cardForDevice(travelCards, name, device);
   const displayName = card?.full_name || name?.slice(0, 12) + "…";
@@ -70,9 +86,8 @@ export default function DevicePanel({
   
       <button
         className="safety-trigger-btn"
-        onClick={() => onOpenSafety?.(safetyAssessment)}
-        disabled={!safetyAssessment}
-        title={safetyAssessment ? "Open safety details" : "No safety assessment is available yet"}
+        onClick={() => onOpenSafety?.()}
+        title={safetyAssessment ? "Open safety details" : "The first safety assessment is still being prepared"}
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -84,7 +99,7 @@ export default function DevicePanel({
         <span className="lbl">Map layers</span>
       </button>
     </div>
-    <div className="device-panel visible">
+    <div className="device-panel visible" ref={dockRef}>
       <div className="panel-row">
         <div className="panel-left">
           <div className="panel-name">
@@ -132,7 +147,8 @@ export default function DevicePanel({
           <div className="panel-metrics">
             <Metric label="Speed" value={device.speed?.toFixed(1) ?? "—"} unit="km/h" />
             <Metric label="Accuracy" value={device.accuracy?.toFixed(0) ?? "—"} unit="m" />
-            <Metric label="Updates" value={device.updates ?? "—"} />
+            <Metric label="Last update" value={formatAge(device.locationAgeSeconds)} fresh={device.freshnessStatus} />
+            <div className="panel-metric"><div className="panel-metric-label">Phone</div><div className="panel-metric-value"><DeviceStatusIcons device={device} /></div></div>
             <Metric label="Activity" value={view.label} />
             <Metric label="Duration" value={view.duration} unit={view.duration === "—" ? undefined : "min"} />
           </div>
@@ -144,11 +160,26 @@ export default function DevicePanel({
   );
 }
 
-function Metric({ label, value, unit }) {
+// "12s ago", "4 min ago", "3 h 05 min ago", "2 d ago": how fresh the position is, not how many fixes arrived.
+export function formatAge(seconds) {
+  if (seconds == null || Number.isNaN(seconds)) return "—";
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 5) return "just now";
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} h ${String(m % 60).padStart(2, "0")} min ago`;
+  return `${Math.floor(h / 24)} d ago`;
+}
+
+const FRESH_COLOR = { LIVE: "#16a34a", DELAYED: "#ca8a04", STALE: "#dc2626" };
+
+function Metric({ label, value, unit, fresh }) {
   return (
     <div className="panel-metric">
       <div className="panel-metric-label">{label}</div>
-      <div className="panel-metric-value">
+      <div className="panel-metric-value" style={fresh ? { color: FRESH_COLOR[fresh] || undefined } : undefined}>
         {value}
         {unit && <span className="panel-metric-unit"> {unit}</span>}
       </div>

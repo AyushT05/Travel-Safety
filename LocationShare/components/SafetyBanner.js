@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Platform, LayoutAnimation, UIManager } from 'react-native';
 import { Text, TextInput } from './Text';
 import { Ionicons, Feather } from '@expo/vector-icons';
-import NetInfo from '@react-native-community/netinfo';
+import { subscribeSession } from '../lib/trackingSession';
 import { supabase } from '../lib/supabase';
 import {
-  requestSafetyAssessment,
   fetchLatestAssessment,
   reportUnsafeZone,
   SAFETY_CONFIG,
@@ -56,108 +55,26 @@ export default function SafetyBanner({ lat, lon, user, travelCardId, isSharing }
   const [reportDescription, setReportDescription] = useState('');
   const [isAssessing, setIsAssessing]             = useState(false);
 
-  // Store last 5 location coordinates [{lat, lon}] for heading prediction
-  const prevLocationsRef = useRef([]);
-  const locationRef      = useRef({ lat, lon });
-  const initialAssessed  = useRef(false);
+  // The periodic assessment itself runs in lib/trackingSession (so it keeps going when this screen is closed).
+  // This component only DISPLAYS the latest reading: initial load + Realtime, and follows the 'assessing' flag.
+  useEffect(() => subscribeSession((st) => setIsAssessing(!!st.assessing)), []);
 
-  useEffect(() => {
-    locationRef.current = { lat, lon };
-    if (lat != null && lon != null) {
-      const prev = prevLocationsRef.current;
-      const last = prev[prev.length - 1];
-      if (!last || last.lat !== lat || last.lon !== lon) {
-        prevLocationsRef.current = [...prev, { lat, lon }].slice(-5);
-      }
-    }
-  }, [lat, lon]);
-
-  const assessLocation = useCallback(async (targetLat, targetLon) => {
-    const evalLat = targetLat ?? locationRef.current.lat;
-    const evalLon = targetLon ?? locationRef.current.lon;
-    if (!user?.id || evalLat == null || evalLon == null || !isSharing) return;
-
-    setIsAssessing(true);
-    try {
-      const networkState = await NetInfo.fetch().catch(() => null);
-      const result = await requestSafetyAssessment(
-        evalLat,
-        evalLon,
-        user.id,
-        travelCardId,
-        0,
-        prevLocationsRef.current,
-        networkState ? {
-          is_connected: networkState.isConnected,
-          is_internet_reachable: networkState.isInternetReachable,
-          type: networkState.type,
-          cellular_generation: networkState.details?.cellularGeneration ?? null,
-          signal_strength: networkState.details?.strength ?? null,
-        } : undefined
-      );
-      if (result && !result.error) {
-        setAssessment(result);
-      }
-      // persisted === false: the server computed it but the dashboard did not receive it (see the server log).
-      if (result?.persisted === false) console.warn('Safety assessment was not saved:', result.persist_detail);
-    } catch (err) {
-      console.warn('Safety assessment request failed:', err);
-    } finally {
-      setIsAssessing(false);
-    }
-  }, [user?.id, travelCardId, isSharing]);
-
-  // Initial fetch and Realtime subscription + 30s interval
   useEffect(() => {
     if (!isSharing || !user?.id) return;
 
-    // Load latest known assessment from DB
     fetchLatestAssessment(user.id)
-      .then((data) => {
-        if (data) setAssessment(data);
-      })
+      .then((data) => { if (data) setAssessment(data); })
       .catch((err) => console.warn('Fetch latest assessment failed:', err));
 
-    // Realtime changes on safety_assessments table
     const channel = supabase
       .channel(`safety_assessments_${user.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'safety_assessments',
-          filter: `user_id=eq.${user.id}`,
-        },
-        (payload) => {
-          if (payload.new) {
-            setAssessment(payload.new);
-          }
-        }
-      )
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'safety_assessments', filter: `user_id=eq.${user.id}` },
+        (payload) => { if (payload.new) setAssessment(payload.new); })
       .subscribe();
 
-    // 30-second interval polling
-    const interval = setInterval(() => {
-      assessLocation();
-    }, 30000);
-
-    return () => {
-      clearInterval(interval);
-      supabase.removeChannel(channel);
-    };
-  }, [user?.id, isSharing, assessLocation]);
-
-  // Assess location as soon as valid coordinates are first available
-  useEffect(() => {
-    if (lat != null && lon != null && isSharing && !initialAssessed.current) {
-      initialAssessed.current = true;
-      assessLocation(lat, lon);
-    }
-    if (!isSharing) {
-      initialAssessed.current = false;
-    }
-  }, [lat, lon, isSharing, assessLocation]);
+    return () => { supabase.removeChannel(channel); };
+  }, [user?.id, isSharing]);
 
   function toggleExpand() {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);

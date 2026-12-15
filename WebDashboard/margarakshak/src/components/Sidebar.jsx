@@ -22,17 +22,17 @@ export default function Sidebar({
   const [copied, setCopied] = useState(false);
 
   const isAdmin = auth?.role === "admin";
-  const trackedIds = auth?.trackedIds || [];
+  const trackedIds = auth?.trackedCardIds || [];
 
-  let visibleNames = Object.keys(devices);
+  // Admins browse every device. Regular users never see raw devices: they see the TRAVEL CARDS whose ID they
+  // added (trackedIds are travel card ids), newest first.
+  let visibleNames = isAdmin ? Object.keys(devices) : [];
 
-  if (!isAdmin) {
-    // trackedIds are USER ids; devices are keyed per trip, so compare on the
-    // device's owner, not on the key.
-    visibleNames = visibleNames.filter((n) =>
-      trackedIds.includes(devices[n]?.userId)
-    );
-  }
+  const trackedCards = !isAdmin
+    ? travelCards
+        .filter((card) => trackedIds.includes(card.id))
+        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    : [];
 
   if (isAdmin && search.trim()) {
     const q = search.toLowerCase();
@@ -107,50 +107,21 @@ export default function Sidebar({
       <div className="sidebar-header">
         <div className="sidebar-title-row">
           <div className="sidebar-title">
-            {isAdmin ? "Travel Cards" : "Tracked Devices"}
+            {isAdmin ? "Travel Cards" : "Tracked Travellers"}
           </div>
 
-          {isAdmin && (
-            <span className="sidebar-count">
-              {travelCards.length}
-            </span>
-          )}
+          <span className="sidebar-count">
+            {isAdmin ? travelCards.length : trackedCards.length}
+          </span>
         </div>
 
-        {/* My ID card — regular users only */}
+        {/* How tracking works — regular users only */}
         {!isAdmin && (
           <div className="my-id-card">
-            <div className="my-id-label">
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="12" cy="12" r="2" />
-                <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" />
-              </svg>
-
-              Your Device ID
-            </div>
-
+            <div className="my-id-label">Track by Travel Card ID</div>
             <div className="my-id-desc">
-              Share this ID with someone to let them track you
-            </div>
-
-            <div className="my-id-row">
-              <span className="my-id-value">{auth?.id}</span>
-
-              <button
-                className="my-id-copy"
-                onClick={copyId}
-              >
-                {copied ? "Copied" : "Copy"}
-              </button>
+              Ask the traveller to share their <strong>Travel Card ID</strong> from the mobile app, then add it
+              below. You can follow that trip until it ends.
             </div>
           </div>
         )}
@@ -227,13 +198,13 @@ export default function Sidebar({
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
 
-            Manage IDs
+            Add travel card ID
           </button>
         )}
       </div>
 
       <div className="device-list">
-        {isAdmin && adminCardGroups.length === 0 && (
+        {((isAdmin && adminCardGroups.length === 0) || (!isAdmin && trackedCards.length === 0)) && (
           <div className="empty-state">
             <div className="empty-icon-wrap">
               <svg
@@ -283,12 +254,12 @@ export default function Sidebar({
                 ? search
                   ? "No travel cards match your search."
                   : "No travel cards yet."
-                : "No tracked devices yet."}
+                : "No travel cards tracked yet."}
             </div>
 
             {!isAdmin && (
               <div className="empty-sub">
-                Add a device ID to start tracking
+                Add a travel card ID to start tracking
               </div>
             )}
           </div>
@@ -333,17 +304,42 @@ export default function Sidebar({
           </div>
         )}
 
-        {!isAdmin && visibleNames.map((name) => (
-          <DeviceCard
-            key={name}
-            name={devices[name]?.userId || name}
-            displayName={getDisplayName(name)}
-            data={devices[name]}
-            selected={name === selected}
-            onClick={() => handleSelect(name)}
-            safetyStatus={safetyAssessments[name]?.safety_status}
-          />
-        ))}
+        {!isAdmin && trackedCards.map((card) => {
+          const device = devices[card.id];
+          const phase = tripPhase(card);
+          if (device) {
+            return (
+              <DeviceCard
+                key={card.id}
+                name={card.id}
+                displayName={card.full_name || "Traveller"}
+                data={device}
+                selected={card.id === selected}
+                onClick={() => handleCardSelect(card)}
+                safetyStatus={safetyAssessments[card.id]?.safety_status}
+              />
+            );
+          }
+          // Tracked, but no location has reached the dashboard yet (trip not started, or the phone has not sent one).
+          return (
+            <div
+              key={card.id}
+              className={`device-card ${card.id === selected ? "selected" : ""} offline`}
+              onClick={() => handleCardSelect(card)}
+            >
+              <div className="dc-header">
+                <div className="dc-avatar">{(card.full_name || "TR").slice(0, 2).toUpperCase()}</div>
+                <div className="dc-info">
+                  <div className="dc-name">{card.full_name || "Traveller"}</div>
+                  <div className="dc-id-sub">{formatShortDate(card.start_date)} → {formatShortDate(card.end_date)}</div>
+                  <div className="dc-time">
+                    {phase === "upcoming" ? "Trip has not started yet" : phase === "paused" ? "Tracking paused until the return day" : "Waiting for the first location"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
     </aside>
@@ -433,6 +429,7 @@ export function TravelCardDetail({ card, onClose, onMinimize, isAdmin, onDeleteC
           </span>
         </div>
 
+        {card.mobile && (
         <div className="td-mobile">
           <svg
             width="12"
@@ -459,8 +456,9 @@ export function TravelCardDetail({ card, onClose, onMinimize, isAdmin, onDeleteC
             />
           </svg>
 
-          {card.mobile}
+          {card.mobile || ""}
         </div>
+        )}
 
         <DetailSection
           icon="calendar"

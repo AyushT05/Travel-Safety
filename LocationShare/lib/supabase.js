@@ -10,6 +10,7 @@ export const supabase = createClient(
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,
+      flowType: 'pkce',   // Google sign-in returns ?code=..., exchanged in lib/oauth.js (no tokens in the URL)
     },
   }
 );

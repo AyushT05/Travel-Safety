@@ -1,4 +1,5 @@
 import { timeAgo, statusFor } from "../utils/helpers";
+import DeviceStatusIcons from "./DeviceStatusIcons";
 import LocationFreshnessBadge from "./LocationFreshnessBadge";
 import SafetyBadge from "./SafetyBadge";
 
@@ -33,6 +34,7 @@ export default function DeviceCard({
 
           <div className="dc-time">
             {timeAgo(data.timestamp)}
+            <DeviceStatusIcons device={data} compact />
           </div>
         </div>
 

@@ -15,25 +15,30 @@ import { subscribe } from '../lib/sync';
 import { pendingCounts, getLastFix, getTrackingContext, setTrackingContext } from '../lib/localDb';
 import { ensureSmsPermission } from '../lib/smsFallback';
 import { startBackgroundTracking, askBackgroundDisclosure, isBackgroundTrackingActive } from '../lib/backgroundTracking';
-import { startForegroundWatch } from '../lib/foregroundTracking';
+import { startForegroundWatch, isForegroundWatching } from '../lib/foregroundTracking';
+import { sessionFor, getSession, patchSession, subscribeSession, handleForegroundFix } from '../lib/trackingSession';
 import { stopAllTracking } from '../lib/trackingControl';
-import { afterFix } from '../lib/tripLegs';
 import { legFor, resumeIsDue } from '../lib/returnTrip';
 import { MODES, formatDuration } from '../lib/tripEstimate';
 import { classifyFreshness } from '../lib/locationQuality';
+import VoiceSosControl from '../components/VoiceSosControl';
+import { logDeviceEvent } from '../lib/deviceEvents';
+import { getDeviceStatus } from '../lib/deviceStatus';
 
-export default function ActiveTracking({ user, card, onStop, trackingState, onTrackingStateChange }) {
-  const [isSharing, setIsSharing]       = useState(trackingState?.isSharing || false);
-  const [locationData, setLocationData] = useState(trackingState?.locationData || null);
-  const [updateCount, setUpdateCount]   = useState(trackingState?.updateCount || 0);
+export default function ActiveTracking({ user, card, onStop }) {
+  // Sharing state lives in lib/trackingSession (app-level), so it survives leaving this screen and is never mixed up
+  // between cards: sessionFor(card.id) is empty unless THIS card is the one being shared.
+  const initial = sessionFor(card.id);
+  const [isSharing, setIsSharing]       = useState(initial.isSharing);
+  const [locationData, setLocationData] = useState(initial.locationData);
   const [serverError, setServerError]   = useState(false);
-  const [permissionAsked, setPermissionAsked] = useState(trackingState?.permissionAsked || false);
+  const [permissionAsked, setPermissionAsked] = useState(initial.permissionAsked);
   const [pending, setPending]       = useState({ locations: 0, sos: 0 });
-  const [background, setBackground] = useState(trackingState?.background || false);   // true: the foreground service is recording
-  const [bgNote, setBgNote]         = useState(trackingState?.bgNote || null);    // why background tracking is off, if it is
+  const [background, setBackground] = useState(initial.background);   // true: the foreground service is recording
+  const [bgNote, setBgNote]         = useState(initial.bgNote);    // why background tracking is off, if it is
   const [now, setNow]               = useState(Date.now());
   const [restored, setRestored]     = useState(false);
-  const backgroundRef = useRef(trackingState?.background || false);                   // read inside the watcher callback
+  const backgroundRef = useRef(initial.background);                   // read inside the watcher callback
   // 'upcoming' | 'active' | 'paused' (return trip: waiting for the return day) | 'completed'
   const [legStatus, setLegStatus]  = useState(card.status);
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -42,19 +47,36 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
   const today   = new Date().toISOString().split('T')[0];
   const isToday = card.start_date <= today && card.end_date >= today;
 
-  // Persist tracking state to parent so it survives navigation
+  // This phone's battery / network, shown to the traveller and sent with every fix (so the safety team sees it too).
+  const [phone, setPhone] = useState(null);
   useEffect(() => {
-    if (onTrackingStateChange) {
-      onTrackingStateChange({
-        isSharing,
-        locationData,
-        updateCount,
-        permissionAsked,
-        background,
-        bgNote,
-      });
+    if (!isSharing) return undefined;
+    let alive = true;
+    const load = () => getDeviceStatus().then((d) => { if (alive) setPhone(d); }).catch(() => {});
+    load();
+    const t = setInterval(load, 30000);
+    return () => { alive = false; clearInterval(t); };
+  }, [isSharing]);
+
+  // Mirror this screen's state into the app-level session (so it outlives the screen) ...
+  useEffect(() => {
+    // Opening a DIFFERENT card's screen while another trip is being shared must not overwrite that live session.
+    const cur = getSession();
+    if (!isSharing && cur.isSharing && cur.cardId !== card.id) return;
+    patchSession({ cardId: card.id, userId: user.id, isSharing, locationData, permissionAsked, background, bgNote });
+  }, [isSharing, locationData, permissionAsked, background, bgNote]);
+
+  // ... and take fixes / leg changes that arrive while this screen is open from it.
+  useEffect(() => subscribeSession((st) => {
+    if (st.cardId !== card.id) return;
+    setLocationData((cur) => (cur === st.locationData ? cur : st.locationData));
+    if (st.legEnded) {
+      backgroundRef.current = false; setBackground(false); setBgNote(null);
+      setIsSharing(false); setLocationData(null); stopPulse();
+      setLegStatus(st.legEnded);
+      patchSession({ legEnded: null });
     }
-  }, [isSharing, locationData, updateCount, permissionAsked, background, bgNote, onTrackingStateChange]);
+  }), [card.id]);
 
   // Show how many fixes are still waiting on this phone (offline / retrying).
   useEffect(() => {
@@ -72,34 +94,9 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
   // The foreground watcher is owned by lib/foregroundTracking (one per app), not by this screen.
   // Leaving the screen while sharing deliberately keeps it running; Stop Sharing stops it for real.
 
-  // One handler for every foreground fix, so there is a single place that records, counts and
-  // checks for arrival.
-  async function handleFgFix(pos) {
-    setLocationData({
-      name: user.id, lat: pos.coords.latitude, lon: pos.coords.longitude,
-      accuracy: pos.coords.accuracy, observedAt: pos.timestamp || Date.now(),
-    });
-    setUpdateCount(c => c + 1);
-    // Durable first: SQLite outbox, then the SyncManager uploads (batched, retried, idempotent).
-    // Recorded even when background mode is on: Android may not dispatch that service's task until
-    // the app is backgrounded.
-    try { await recordFix(pos, { userId: user.id, travelCardId: card.id }); }
-    catch (e) { console.warn('could not store fix locally:', e?.message ?? e); }
-    const ended = await afterFix(pos, { stopTracking: stopAllTracking });
-    if (ended) onLegEnded(ended);
-  }
-
-  function onLegEnded(kind) {   // 'paused' | 'completed'
-    backgroundRef.current = false; setBackground(false); setBgNote(null);
-    setIsSharing(false); setLocationData(null); setUpdateCount(0); stopPulse();
-    setLegStatus(kind);
-    Alert.alert(
-      kind === 'paused' ? 'You have arrived' : 'Welcome back',
-      kind === 'paused'
-        ? `Tracking is paused. It resumes on ${card.return_date}, when you head back.`
-        : 'Your trip is complete and tracking has stopped.'
-    );
-  }
+  // Foreground fixes are handled by lib/trackingSession (not by this component), so they keep being recorded, scored
+  // and checked for arrival after you leave the screen.
+  const onFix = (pos) => handleForegroundFix(pos, { userId: user.id, card });
 
   // Reopened while the service is still running (e.g. the app was swiped away): reflect that.
   // Also restart the foreground watcher if we were sharing when we left.
@@ -124,9 +121,10 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
       }
 
       // We were sharing when we navigated away: point the single watcher at this screen again.
-      if (trackingState?.isSharing) {
-        const ok = await startForegroundWatch(handleFgFix);
-        if (ok && mounted) startPulse();
+      const sess = sessionFor(card.id);
+      if (sess.isSharing) {
+        if (!isForegroundWatching()) await startForegroundWatch(onFix);
+        if (mounted) startPulse();
       }
     }
 
@@ -195,7 +193,7 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
       : bg.reason === 'background_permission_denied' ? 'Background location was not allowed. Updates pause when the app is closed.'
       : 'Background tracking is not available in this build. Updates pause when the app is closed.');
 
-    setIsSharing(true); setUpdateCount(0); setServerError(false);
+    setIsSharing(true); setServerError(false);
     startPulse();
     // Starting clears the server-side "stopped" marker (see Stop Sharing) and, on a return leg,
     // records when tracking resumed so the dropout check does not fire before the first fix lands.
@@ -217,21 +215,23 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
         name: user.id, lat: firstFix.coords.latitude, lon: firstFix.coords.longitude,
         accuracy: firstFix.coords.accuracy, observedAt: firstFix.timestamp || Date.now(),
       });
-      setUpdateCount(1);
       await recordFix(firstFix, { userId: user.id, travelCardId: card.id });
     } catch (e) {
       console.warn('could not get initial location fix:', e?.message ?? e);
     }
 
-    await startForegroundWatch(handleFgFix);
+    await startForegroundWatch(onFix);
+    logDeviceEvent('tracking_started', { userId: user.id, travelCardId: card.id });   // lets the safety agent tell "stopped on purpose" from "went silent"
   }
 
   async function stopSharing() {
+    logDeviceEvent('tracking_stopped', { userId: user.id, travelCardId: card.id });
     await stopAllTracking();               // foreground watcher + background service + context
     backgroundRef.current = false; setBackground(false); setBgNote(null);
     setIsSharing(false); setLocationData(null);
-    setUpdateCount(0); setServerError(false);
+    setServerError(false);
     stopPulse();
+    patchSession({ isSharing: false, locationData: null, assessing: false });
     // Make Stop authoritative on the server too: fixes recorded after this moment are refused, so
     // an old install, a stray service or a restarted task cannot keep feeding the dashboard.
     // Best effort (the phone may be offline); the local stop above already happened.
@@ -256,6 +256,7 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
 
       <View style={{ paddingHorizontal: 20, marginBottom: 4 }}>
         <PanicButton user={user} travelCardId={card.id} />
+        <VoiceSosControl user={user} card={card} />
       </View>
 
       <View style={{ paddingHorizontal: 20, marginBottom: 4 }}>
@@ -333,6 +334,25 @@ export default function ActiveTracking({ user, card, onStop, trackingState, onTr
         </View>
 
         {/* Stats */}
+        {isSharing && phone && (phone.battery_level != null || phone.network_type) && (
+          <View style={s.phoneRow}>
+            {phone.battery_level != null && (
+              <View style={s.phoneChip}>
+                <Feather name={phone.battery_charging ? 'battery-charging' : 'battery'} size={14} color={phone.battery_level <= 15 && !phone.battery_charging ? '#B91C1C' : '#52796F'} />
+                <Text style={s.phoneText}>{phone.battery_level}%{phone.battery_saver ? ' · saver' : ''}</Text>
+              </View>
+            )}
+            {!!phone.network_type && (
+              <View style={s.phoneChip}>
+                <Feather name={phone.network_type === 'none' ? 'wifi-off' : phone.network_type === 'wifi' ? 'wifi' : 'bar-chart'} size={14} color={phone.signal_bars <= 1 ? '#B91C1C' : '#52796F'} />
+                <Text style={s.phoneText}>
+                  {phone.network_type === 'none' ? 'No network' : phone.network_type === 'wifi' ? 'Wi-Fi' : (phone.cellular_generation || 'mobile').toUpperCase()}
+                  {phone.signal_bars != null ? ` · ${phone.signal_bars}/4` : ''}
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
         {isSharing && locationData && (
           <View style={s.statsRow}>
             <StatCard icon="crosshair" label="Accuracy" value={`${locationData.accuracy.toFixed(0)} m`} />
@@ -477,6 +497,9 @@ const s = StyleSheet.create({
   acquiringText:{ fontSize: 13, color: '#6F8378' },
 
   statsRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
+  phoneRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  phoneChip: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#fff', borderWidth: 1, borderColor: '#DAE6DD', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 },
+  phoneText: { fontSize: 12.5, fontWeight: '600', color: '#2D4A3E' },
   statCard: {
     flex: 1, backgroundColor: '#fff', borderRadius: 16, padding: 18,
     alignItems: 'center', borderWidth: 1, borderColor: '#DAE6DD',

@@ -9,6 +9,7 @@ import { colorFor, cardForDevice } from "../utils/helpers";
 import { getRoadRoute } from "../utils/routeService";
 import useRiskLayers from "../hooks/useRiskLayers";
 import useDeviationPaths from "../hooks/useDeviationPaths";
+import { nearestOnPolyline, formatDistance, cleanAlertMessage } from "../utils/routeGap";
 import { tripPhase } from "../utils/tripPhase";
 
 function makeGoogleDestinationPin() {
@@ -118,6 +119,7 @@ export default function MapView({
   const markersRef = useRef({});
   const iconKeyRef = useRef({});
   const deviationLayersRef = useRef({});
+  const gapLayersRef = useRef({});
 
   const trailsRef = useRef({});
   const plannedRoutesRef = useRef({});
@@ -500,7 +502,7 @@ export default function MapView({
         const group = L.layerGroup().addTo(map);
         const casing = L.polyline(dp.path, { color: "#ffffff", weight: 9, opacity: 0.9, lineCap: "round", lineJoin: "round", interactive: false }).addTo(group);
         const line = L.polyline(dp.path, { color: "#dc2626", weight: 5.5, opacity: 1, lineCap: "round", lineJoin: "round" }).addTo(group);
-        line.bindTooltip(dp.message || "Route deviation: path taken off the planned route", { sticky: true });
+        line.bindTooltip(cleanAlertMessage(dp.message) || "Route deviation: path taken off the planned route", { sticky: true });
         const start = L.circleMarker(dp.path[0], { radius: 5, color: "#ffffff", weight: 2, fillColor: "#dc2626", fillOpacity: 1 }).addTo(group);
         start.bindTooltip("Left the planned route here");
         entry = { alertId: dp.alertId, group, casing, line, start };
@@ -512,6 +514,48 @@ export default function MapView({
       }
     });
   }, [deviationPaths, mapInstance]);
+
+  // Dotted red line = how far the traveller is from the planned route RIGHT NOW: from their position to the nearest
+  // point on the route. Shown only while a route-deviation alert is open for that trip; it disappears when resolved.
+  useEffect(() => {
+    const map = leafletMap.current;
+    if (!map) return undefined;
+    const layers = gapLayersRef.current;
+    const wanted = {};
+    for (const a of alerts) {
+      if (a.type !== "deviation" || a.status === "resolved") continue;
+      const key = a.travel_card_id || a.user_id;
+      if (wanted[key]) continue;
+      const device = devices[key];
+      if (!device?.lastLatlng) continue;
+      const card = travelCards.find((c) => c.id === key || c.id === device.travelCardId);
+      const polyline = card?.planned_route?.polyline || plannedRoutesRef.current[key]?.polyline;
+      const near = nearestOnPolyline(device.lastLatlng, polyline);
+      if (near) wanted[key] = { pos: device.lastLatlng, near };
+    }
+    Object.keys(layers).forEach((key) => {
+      if (!wanted[key]) { layers[key].group.remove(); delete layers[key]; }
+    });
+    Object.entries(wanted).forEach(([key, w]) => {
+      const latlngs = [w.pos, w.near.point];
+      const label = `${formatDistance(w.near.distanceM)} from the planned route`;
+      let entry = layers[key];
+      if (!entry) {
+        const group = L.layerGroup().addTo(map);
+        // round caps + a near-zero dash length draws dots
+        const line = L.polyline(latlngs, { color: "#dc2626", weight: 4, opacity: 0.95, dashArray: "1 9", lineCap: "round" }).addTo(group);
+        const target = L.circleMarker(w.near.point, { radius: 4, color: "#ffffff", weight: 2, fillColor: "#dc2626", fillOpacity: 1 }).addTo(group);
+        line.bindTooltip(label, { sticky: true });
+        target.bindTooltip("Nearest point on the planned route");
+        entry = { group, line, target };
+        layers[key] = entry;
+      } else {
+        entry.line.setLatLngs(latlngs);
+        entry.line.setTooltipContent(label);
+        entry.target.setLatLng(w.near.point);
+      }
+    });
+  }, [alerts, devices, travelCards, selected, mapInstance]);
 
   // Zoom to the selected device whenever a sidebar card is clicked. This is
   // deliberately its own effect, keyed only on `selected` (not on every

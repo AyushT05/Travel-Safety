@@ -19,46 +19,26 @@ function daysUntilAutoDelete(endDate, today) {
   return Math.max(1, Math.round((deleteOn - now) / 86400000));
 }
 
-export default function HomeScreen({ user, onCreateCard, onStartTracking }) {
+export default function HomeScreen({ user, onCreateCard, onStartTracking, sessionBanner = null }) {
   const [cards, setCards]           = useState([]);
   const [loading, setLoading]       = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [editingCard, setEditingCard] = useState(null);
-  const [pendingRequests, setPendingRequests] = useState([]);
-  const [requestActionId, setRequestActionId] = useState(null);
 
   const name  = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Traveller';
   const today = new Date().toISOString().split('T')[0];
 
   const fetchCards = useCallback(async () => {
     try {
-      const [cardsResult, requestsResult] = await Promise.all([
-        supabase
-          .from('travel_cards').select('*')
-          .eq('user_id', user.id)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('tracking_requests')
-          .select('id, requester_id, traveler_id, status, created_at')
-          .eq('traveler_id', user.id)
-          .eq('status', 'pending')
-          .order('created_at', { ascending: false }),
-      ]);
+      const cardsResult = await supabase
+        .from('travel_cards').select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false });
 
       if (cardsResult.error) {
         console.error('Failed to load travel cards:', cardsResult.error);
       } else {
         setCards(cardsResult.data || []);
-      }
-
-      if (requestsResult.error) {
-        console.error('Failed to load incoming tracking requests:', requestsResult.error);
-        Alert.alert(
-          'Could not load requests',
-          'Incoming tracking requests could not be loaded. Pull down to retry.'
-        );
-      } else {
-        setPendingRequests(requestsResult.data || []);
       }
     } catch (error) {
       console.error('Failed to load home screen data:', error);
@@ -69,49 +49,6 @@ export default function HomeScreen({ user, onCreateCard, onStartTracking }) {
   }, [user.id]);
 
   useEffect(() => { fetchCards(); }, [fetchCards]);
-
-  async function respondToTrackingRequest(request, decision) {
-    setRequestActionId(request.id);
-    const { error } = await supabase.rpc('respond_tracking_request', {
-      p_request_id: request.id,
-      p_decision: decision,
-    });
-    setRequestActionId(null);
-
-    if (error) {
-      console.error(`Failed to ${decision} tracking request:`, error);
-      Alert.alert(
-        'Action failed',
-        error.message || 'The request could not be updated. Please refresh and try again.'
-      );
-      return;
-    }
-
-    setPendingRequests(current => current.filter(item => item.id !== request.id));
-    Alert.alert(
-      decision === 'approved' ? 'Tracking approved' : 'Request rejected',
-      decision === 'approved'
-        ? 'This person can now access your permitted location data.'
-        : 'This person will not be able to track your location.'
-    );
-    await fetchCards();
-  }
-
-  function confirmTrackingRequest(request, decision) {
-    const actionLabel = decision === 'approved' ? 'Approve' : 'Reject';
-    Alert.alert(
-      `${actionLabel} tracking request?`,
-      `${actionLabel === 'Approve' ? 'This person will be able to view your permitted location data.' : 'This person will not receive tracking access.'}`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: actionLabel,
-          style: decision === 'approved' ? 'default' : 'destructive',
-          onPress: () => respondToTrackingRequest(request, decision),
-        },
-      ]
-    );
-  }
 
   async function deleteCard(card) {
     Alert.alert(
@@ -173,8 +110,9 @@ export default function HomeScreen({ user, onCreateCard, onStartTracking }) {
         `Companions: ${companions}\n\n` +
         `Emergency Contacts:\n  ${emergency}\n\n` +
         `─────────────────────\n` +
-        `Live Tracking ID:\n${user.id}\n\n` +
-        `To track live, open the Margarakshak dashboard and add this ID under "Manage IDs".`,
+        `Travel Card ID (for live tracking):\n${card.id}\n\n` +
+        `To follow this trip live, open the Margarakshak dashboard and choose "Add travel card ID". ` +
+        `Access ends when the trip ends.`,
     });
   }
 
@@ -211,71 +149,7 @@ export default function HomeScreen({ user, onCreateCard, onStartTracking }) {
           <PanicButton user={user} />
         </View>
 
-        {/* Incoming tracking requests: visible only to the traveller receiving them. */}
-        <View style={s.requestsCard}>
-            <View style={s.requestsHeader}>
-              <View style={s.requestsIconWrap}>
-                <Ionicons name="shield-checkmark-outline" size={18} color="#1B4332" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={s.requestsTitle}>Tracking requests</Text>
-                <Text style={s.requestsSubtitle}>
-                  {pendingRequests.length > 0
-                    ? `${pendingRequests.length} pending ${pendingRequests.length === 1 ? 'request' : 'requests'} — review before sharing your location`
-                    : 'Requests from people who want permission to track your location appear here.'}
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={s.refreshRequestsBtn}
-                onPress={() => { setRefreshing(true); fetchCards(); }}
-                disabled={refreshing}
-                accessibilityRole="button"
-                accessibilityLabel="Refresh tracking requests"
-              >
-                <Feather name="refresh-cw" size={16} color="#1B4332" />
-              </TouchableOpacity>
-            </View>
-
-            {pendingRequests.length === 0 ? (
-              <Text style={s.noRequestsText}>No pending requests. Pull down to refresh.</Text>
-            ) : pendingRequests.map(request => (
-              <View key={request.id} style={s.requestItem}>
-                <View style={{ flex: 1, marginRight: 10 }}>
-                  <Text style={s.requesterLabel}>REQUESTER DEVICE ID</Text>
-                  <Text style={s.requesterId} numberOfLines={1} ellipsizeMode="middle">
-                    {request.requester_id}
-                  </Text>
-                  <Text style={s.requestDate}>
-                    Sent {new Date(request.created_at).toLocaleString()}
-                  </Text>
-                </View>
-                <View style={s.requestActions}>
-                  <TouchableOpacity
-                    style={[s.requestActionBtn, s.rejectRequestBtn]}
-                    onPress={() => confirmTrackingRequest(request, 'rejected')}
-                    disabled={requestActionId === request.id}
-                    accessibilityRole="button"
-                    accessibilityLabel="Reject tracking request"
-                  >
-                    <Text style={s.rejectRequestText}>
-                      {requestActionId === request.id ? '…' : 'Reject'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[s.requestActionBtn, s.approveRequestBtn]}
-                    onPress={() => confirmTrackingRequest(request, 'approved')}
-                    disabled={requestActionId === request.id}
-                    accessibilityRole="button"
-                    accessibilityLabel="Approve tracking request"
-                  >
-                    <Text style={s.approveRequestText}>
-                      {requestActionId === request.id ? '…' : 'Approve'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))}
-        </View>
+        {sessionBanner}
 
         {/* Active journey banner */}
         {activeCard && (
@@ -295,24 +169,6 @@ export default function HomeScreen({ user, onCreateCard, onStartTracking }) {
             <Feather name="arrow-right" size={20} color="rgba(255,255,255,0.8)" />
           </TouchableOpacity>
         )}
-
-        {/* Device ID card */}
-        <View style={s.idCard}>
-          <View style={s.idCardTop}>
-            <View style={s.idIconWrap}>
-              <Ionicons name="radio-outline" size={18} color="#1B4332" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={s.idCardLabel}>Your Device ID</Text>
-              <Text style={s.idCardDesc}>Share with trusted contacts to be tracked</Text>
-            </View>
-          </View>
-          <View style={s.idBox}>
-            <Text style={s.idText} numberOfLines={1} ellipsizeMode="middle">
-              {user.id}
-            </Text>
-          </View>
-        </View>
 
         {/* Section header */}
         <View style={s.sectionHeader}>
@@ -426,6 +282,14 @@ function TravelCardItem({ card, today, onStartTracking, onEdit, onDelete, onShar
           {card.document_type && (
             <ExpandSection icon="file-text" title="Document" items={[card.document_type]} />
           )}
+          <View style={s.expandSection}>
+            <View style={s.expandHeader}>
+              <Feather name="radio" size={13} color="#6F8378" />
+              <Text style={s.expandTitle}>Travel Card ID (for live tracking)</Text>
+            </View>
+            {/* selectable: long-press to copy. Anyone with this ID can follow THIS trip until it ends. */}
+            <Text style={s.expandItem} selectable>{card.id}</Text>
+          </View>
         </View>
       )}
 

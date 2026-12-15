@@ -343,3 +343,12 @@ aside { background: var(--surface); border-right: 1px solid var(--border); }
 }
 @media (max-width: 820px) { .panel-metrics .panel-metric:nth-child(n+3) { display: none; } .map-travel-card-panel { width: calc(100% - 64px - 44px - 48px); } }
 @media (max-width: 1180px) { .map-travel-card-panel { width: min(340px, calc(100% - 64px - 316px - 40px)); } }
+
+
+/* ── Panels stay above the live dock and scroll inside the space that is left ──
+   --dock-h is measured in DevicePanel.jsx (fallback 112px from the .map-area rule above). */
+.map-travel-card-panel { max-height: calc(100% - var(--dock-h) - var(--gap) * 3); overflow: hidden; display: flex; flex-direction: column; }
+.map-travel-card-panel .travel-detail { flex: 1 1 auto; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; }
+.rl-panel { max-height: calc(100% - var(--col-top) - 200px - var(--dock-h) - var(--gap) * 2); }
+.rl-panel .rl-body { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; }
+.minimized-travel-card { max-width: calc(100% - 80px); }

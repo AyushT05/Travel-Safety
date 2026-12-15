@@ -2,6 +2,7 @@
 //   * SOS first, then routine location history.
 //   * At-least-once delivery + server-side idempotency (event_id unique index).
 //   * An event leaves the queue only after the server confirmed it.
+import { stripDeviceColumns } from './deviceStatusLogic';
 import NetInfo from '@react-native-community/netinfo';
 import { AppState } from 'react-native';
 import { supabase } from './supabase';
@@ -38,7 +39,7 @@ const jitter = (ms) => ms * (0.75 + Math.random() * 0.5);
 
 export function buildSosMessage(p) {
   const delayedS = Math.round((Date.now() - Date.parse(p.observed_at)) / 1000);
-  const parts = ['Panic button triggered from mobile app'];
+  const parts = [p.trigger === 'voice' ? 'Voice-keyword SOS (the traveller recited their secret phrase twice)' : 'Panic button triggered from mobile app'];
   if (p.lat == null) {
     parts.push('No location fix available at trigger time');
   } else {
@@ -134,11 +135,17 @@ async function checkAcknowledgements() {
   }
 }
 
+// If the database has not had 20261109_autonomy_device_status.sql applied, the battery/network columns do not exist and
+// every upload would be rejected. Detect that once, then send fixes without them so tracking keeps working.
+let deviceColsUnsupported = false;
+const DEVICE_COL_ERR = /battery_level|battery_charging|battery_saver|network_type|cellular_generation|signal_bars/;
+const parseLoc = (r) => { const p = JSON.parse(r.payload); return deviceColsUnsupported ? stripDeviceColumns(p) : p; };
+
 async function flushIndividually(rows) {
   let rejected = false;
   for (const r of rows) {
     const { error } = await supabase.from('locations').upsert(
-      [JSON.parse(r.payload)], { onConflict: 'event_id', ignoreDuplicates: true });
+      [parseLoc(r)], { onConflict: 'event_id', ignoreDuplicates: true });
     if (!error) { await deleteEvents([r.event_id]); continue; }
     if (isGateError(error)) { await deleteEvents([r.event_id]); rejected = true; continue; }
     locFailures += 1;                              // transient: leave this row and the rest queued
@@ -156,16 +163,21 @@ async function flushLocations(force) {
     if (!rows.length) return;
     const ids = rows.map((r) => r.event_id);
     let { error } = await supabase.from('locations').upsert(
-      rows.map((r) => JSON.parse(r.payload)),
+      rows.map(parseLoc),
       { onConflict: 'event_id', ignoreDuplicates: true }
     );
+    if (error && !deviceColsUnsupported && DEVICE_COL_ERR.test(error.message || '')) {
+      deviceColsUnsupported = true;                   // old schema: retry the same batch without the new fields
+      ({ error } = await supabase.from('locations').upsert(
+        rows.map(parseLoc), { onConflict: 'event_id', ignoreDuplicates: true }));
+    }
     // Older projects may not yet have the event_id UNIQUE constraint. Keep
     // live tracking working while the migration is being applied; each queued
     // fix has a newly generated UUID, so this fallback is safe for a normal
     // first delivery (the constraint remains the durable retry safeguard).
     if (error && (error.code === '42P10' || /unique|conflict/i.test(error.message || ''))) {
       ({ error } = await supabase.from('locations').insert(
-        rows.map((r) => JSON.parse(r.payload))
+        rows.map(parseLoc)
       ));
     }
     if (error && error.code === '23503') {

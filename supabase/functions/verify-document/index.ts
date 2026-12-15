@@ -1,194 +1,127 @@
-// supabase/functions/verify-document/index.ts
+// supabase/functions/verify-document/index.ts   (v2: text extraction only)
 //
-// Deploy with: supabase functions deploy verify-document
+// Deploy with JWT verification ON:   supabase functions deploy verify-document
 //
-// WHAT THIS IS: a first-pass screen that catches the obvious cases — a
-// photo of something unrelated, a blank or black image, a screenshot of a
-// meme or a webpage, or an image whose visible layout clearly doesn't
-// match the declared document type at all.
+// WHAT CHANGED AND WHY
+//   v1 sent every upload to a vision model, and the app re-ran it whenever the typed name / ID number changed, so one
+//   form could burn the whole token budget and the next upload failed. Now:
+//     1. PDF text layer or OCR on the Render service (/document/text)      free, ~1-3 s, no AI
+//     2. ONLY if that finds no text: ONE vision-model transcription      small image, capped output, rate limited
+//   This function returns the document's TEXT. Matching of name / mobile / ID number happens in the app
+//   (LocationShare/lib/docVerify.js), so editing a field never calls this function again.
 //
-// WHAT THIS IS NOT: legal-grade KYC / identity verification. It cannot
-// check a document against any government database (Aadhaar's UIDAI API,
-// DigiLocker, etc. require formal registration and business agreements —
-// genuinely out of scope for a project at this stage), and it cannot
-// reliably catch a competent forgery. A vision model describing what an
-// image LOOKS like is not the same thing as verifying what it IS. Say so
-// in the UI, don't oversell this to users as identity verification.
+// SECRETS:  PDF_RENDER_URL, PDF_RENDER_SECRET  (already set for v1; the Render service must have docs_text.py)
+//           GROQ_API_KEY   optional: without it the AI fallback is simply off
+//           VISION_MODEL   optional: override the vision model slug (defaults to the one v1 used)
 //
-// REQUIRES: a GROQ_API_KEY set as a Supabase Edge Function secret
-// (`supabase secrets set GROQ_API_KEY=gsk_...`). Groq's free tier covers
-// a meaningful volume of calls for a project at this stage — check
-// console.groq.com for current limits before assuming it's entirely free
-// at scale.
-//
-// MODEL: qwen/qwen3.8-27b is Groq's documented vision-capable model as of
-// this writing (console.groq.com/docs/vision) — Groq rotates vision model
-// availability periodically, so if this starts failing, check that page
-// for the current model slug before assuming the code is broken.
-//
-// LIMITATION: Groq's vision endpoint (OpenAI-compatible chat completions)
-// only accepts image content, not PDFs directly — unlike Anthropic's API,
-// there's no native "document" block for PDF here. A PDF upload is
-// detected below and returned as "uncertain" with an explanatory message,
-// rather than sent as a malformed request that would just error.
-//
-// Input  (POST body): { imageBase64: string, mimeType: string, docType: string, fullName: string }
-// Output: {
-//   verdict: "likely_genuine" | "uncertain" | "likely_invalid",
-//   confidence: number (0-1),
-//   reasoning: string,       // one plain-language sentence, safe to show the user
-//   nameMatch: boolean | null
-// }
+// Input : { fileBase64: string, mimeType: string }
+// Output: { text: string, source: "pdf_text" | "ocr" | "ai" | "none", reason?: string }
+// The text is never stored or logged here: it can contain an Aadhaar number.
 
-const CORS_HEADERS = {
+const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
+const json = (b: unknown, s = 200) =>
+  new Response(JSON.stringify(b), { status: s, headers: { ...CORS, "Content-Type": "application/json" } });
 
-const MODEL = "qwen/qwen3.8-27b";
+const MODEL = Deno.env.get("VISION_MODEL") ?? "qwen/qwen3.8-27b";
+const MAX_BASE64_CHARS = 8_000_000;          // ~6 MB file
+const MIN_TEXT_CHARS = 30;
 
-function buildPrompt(docType: string, fullName: string, declaredIdNumber: string) {
-  return `You are a first-pass document screener for a tourist safety app, NOT a legal identity verifier. You are shown an image the user uploaded and claimed is their ${docType} (an Indian government-issued ID).
+// Best-effort per-user limit (resets when the function instance recycles). Stops a retry loop or a script from
+// draining the vision quota. The JWT was already verified by the platform; we only read `sub` from it.
+const hits = new Map<string, number[]>();
+const LIMIT = 8, WINDOW_MS = 60 * 60 * 1000;
+function userOf(req: Request): string {
+  try {
+    const tok = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+    return JSON.parse(atob(tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).sub ?? "anon";
+  } catch { return "anon"; }
+}
+function allowed(user: string): boolean {
+  const now = Date.now();
+  const list = (hits.get(user) ?? []).filter((t) => now - t < WINDOW_MS);
+  if (list.length >= LIMIT) { hits.set(user, list); return false; }
+  list.push(now); hits.set(user, list);
+  return true;
+}
 
-Your job has two parts:
+// If the provider rate-limits us, stop calling it for a while instead of failing every request.
+let aiPausedUntil = 0;
 
-1. Catch obviously wrong uploads: a photo of something unrelated, a blank/black/corrupted image, a screenshot of a meme or a webpage, or an image whose visible layout and text clearly does not match a ${docType} at all.
+async function renderCall(path: string, body: unknown, ms: number): Promise<Response> {
+  const base = Deno.env.get("PDF_RENDER_URL");
+  if (!base) throw new Error("PDF_RENDER_URL not configured");
+  const secret = Deno.env.get("PDF_RENDER_SECRET");
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(`${base}${path}`, {
+      method: "POST", signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", ...(secret ? { "X-Webhook-Secret": secret } : {}) },
+      body: JSON.stringify(body),
+    });
+  } finally { clearTimeout(t); }
+}
 
-Do NOT attempt to verify authenticity against any database. Do NOT judge whether a well-made forgery is real; you cannot know that from an image alone. If the image plausibly looks like a real ${docType}, say "likely_genuine" or "uncertain" rather than demanding certainty you can't have.
-
-2. Read whatever name and ID number are legibly visible and report them. The comparison against what the user typed happens outside your response; you only report what you can read.
-
-The user entered their name as: "${fullName || "(not provided)"}"
-The user entered their ID number as: "${declaredIdNumber || "(not provided)"}"
-
-Respond ONLY with JSON, no other text, no markdown fences:
-{
-  "verdict": "likely_genuine" | "uncertain" | "likely_invalid",
-  "confidence": <number 0 to 1>,
-  "reasoning": "<one short, plain-language sentence, shown directly to the user>",
-  "nameMatch": <true if a name is visible and plausibly matches the entered name, false if visible and clearly different, null if no name is legible>,
-  "extractedIdNumber": "<ID number exactly as visible, digits/letters only, no spaces, or null if none is legible>"
-}`;
+async function aiTranscribe(imageBase64: string, mime: string): Promise<string> {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("ai_not_configured");
+  if (Date.now() < aiPausedUntil) throw new Error("ai_busy");
+  const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: MODEL, temperature: 0, max_tokens: 600,        // transcription only: small output, small bill
+      messages: [{ role: "user", content: [
+        { type: "text", text: "Transcribe ALL text visible on this identity document exactly as printed, one line per text line. Output only the text. If it is not a document or has no legible text, output NOTHING." },
+        { type: "image_url", image_url: { url: `data:${mime};base64,${imageBase64}` } },
+      ] }],
+    }),
+  });
+  if (r.status === 429 || r.status === 413) { aiPausedUntil = Date.now() + 10 * 60 * 1000; throw new Error("ai_busy"); }
+  if (!r.ok) throw new Error(`ai_http_${r.status}`);
+  const d = await r.json();
+  return String(d.choices?.[0]?.message?.content ?? "").trim();
 }
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: CORS_HEADERS });
-  }
-
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
-    const { imageBase64, mimeType, docType, fullName, declaredIdNumber } = await req.json();
+    const { fileBase64, mimeType } = await req.json();
+    if (!fileBase64 || typeof fileBase64 !== "string") return json({ error: "fileBase64 is required" }, 400);
+    if (fileBase64.length > MAX_BASE64_CHARS) return json({ error: "File is too large (max about 6 MB)" }, 413);
+    if (!allowed(userOf(req))) return json({ text: "", source: "none", reason: "rate_limited" });
 
-    if (!imageBase64 || !docType) {
-      return new Response(
-        JSON.stringify({ error: "imageBase64 and docType are required" }),
-        { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
-      );
-    }
-
-    const apiKey = Deno.env.get("GROQ_API_KEY");
-    if (!apiKey) {
-      return new Response(
-        JSON.stringify({ error: "GROQ_API_KEY is not configured on this function" }),
-        { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
-      );
-    }
-
-
-    // Groq's vision endpoint only accepts images. PDFs are rendered to a
-    // JPEG first via the Render service's /pdf-to-image endpoint.
-    let finalImageBase64 = imageBase64;
-    let finalMimeType = mimeType;
-
-    if (mimeType === "application/pdf") {
-      const renderUrl = Deno.env.get("PDF_RENDER_URL");
-      const renderSecret = Deno.env.get("PDF_RENDER_SECRET");
-      if (!renderUrl) {
-        return new Response(
-          JSON.stringify({
-            verdict: "uncertain", confidence: 0,
-            reasoning: "PDF rendering isn't configured, so this document needs manual review.",
-            nameMatch: null, extractedIdNumber: null, idNumberMatch: null,
-          }),
-          { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
-        );
-      }
-      const renderRes = await fetch(`${renderUrl}/pdf-to-image`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(renderSecret ? { "X-Webhook-Secret": renderSecret } : {}),
-        },
-        body: JSON.stringify({ pdfBase64: imageBase64 }),
-      });
-      if (!renderRes.ok) {
-        throw new Error(`PDF render service error ${renderRes.status}: ${await renderRes.text()}`);
-      }
-      const rendered = await renderRes.json();
-      finalImageBase64 = rendered.imageBase64;
-      finalMimeType = rendered.mimeType;
-    }
-
-    const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: MODEL,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: buildPrompt(docType, fullName, declaredIdNumber) },
-              { type: "image_url", image_url: { url: `data:${finalMimeType};base64,${finalImageBase64}` } },
-            ],
-          },
-        ],
-      }),
-    });
-
-    if (!groqRes.ok) {
-      const errText = await groqRes.text();
-      throw new Error(`Groq API error ${groqRes.status}: ${errText}`);
-    }
-
-    const data = await groqRes.json();
-    const text = data.choices?.[0]?.message?.content ?? "";
-    const cleaned = text.replace(/```json|```/g, "").trim();
-
-    let parsed;
+    // Tier 1 + 2: no AI.
+    let text = "", source: "pdf_text" | "ocr" | "ai" | "none" = "none", reason: string | undefined;
     try {
-      parsed = JSON.parse(cleaned);
-    } catch {
-      // Model didn't return clean JSON for some reason — fail open to
-      // "uncertain" rather than blocking a real user on a parsing hiccup
-      // that has nothing to do with whether their document is genuine.
-      parsed = {
-        verdict: "uncertain",
-        confidence: 0.5,
-        reasoning: "Automatic check couldn't be completed — a human should review this document.",
-        nameMatch: null,
-        extractedIdNumber: null,
-      };
+      const r = await renderCall("/document/text", { fileBase64, mimeType }, 40_000);   // allows a cold Render start
+      if (r.ok) {
+        const d = await r.json();
+        text = String(d.text ?? ""); source = d.source ?? "none";
+        if (d.password_protected) reason = "password_protected_pdf";
+      } else reason = `extract_http_${r.status}`;
+    } catch (e) { reason = e instanceof Error ? e.message : "extract_failed"; }
+
+    if (text.replace(/\s/g, "").length >= MIN_TEXT_CHARS) return json({ text, source });
+
+    // Tier 3: one capped AI transcription. A scanned PDF is rendered to one small JPEG first.
+    if (reason === "password_protected_pdf") return json({ text: "", source: "none", reason });
+    try {
+      let img = fileBase64, mime = mimeType;
+      if (mimeType === "application/pdf") {
+        const r = await renderCall("/pdf-to-image", { pdfBase64: fileBase64, max_dimension: 1100, quality: 60 }, 40_000);
+        if (!r.ok) throw new Error(`pdf_render_${r.status}`);
+        const d = await r.json(); img = d.imageBase64; mime = d.mimeType;
+      }
+      text = await aiTranscribe(img, mime);
+      return json({ text, source: text ? "ai" : "none", ...(text ? {} : { reason: "no_text_found" }) });
+    } catch (e) {
+      return json({ text: "", source: "none", reason: e instanceof Error ? e.message : "ai_failed" });
     }
-
-    // The number comparison is deterministic code, not another model call.
-    const norm = (v: string | null | undefined) => (v ?? "").replace(/[\s-]/g, "").toLowerCase();
-    const extracted = norm(parsed.extractedIdNumber);
-    const declared = norm(declaredIdNumber);
-    const idNumberMatch = !extracted || !declared ? null : extracted === declared;
-
-    return new Response(JSON.stringify({ ...parsed, idNumberMatch }), {
-      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-    });
   } catch (e) {
-    return new Response(JSON.stringify({ error: String(e) }), {
-      status: 500,
-      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-    });
+    return json({ error: String(e) }, 500);
   }
 });
-

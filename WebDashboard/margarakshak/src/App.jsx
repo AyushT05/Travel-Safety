@@ -8,13 +8,15 @@ import LoginPage from "./components/LoginPage";
 import UserIdPanel from "./components/UserIdPanel";
 import AlertsPanel from "./components/AlertsPanel";
 import IncidentsPanel from "./components/IncidentsPanel";
+import AgentPanel from "./components/AgentPanel";
+import useAgent from "./hooks/useAgent";
 
 import useDevices from "./hooks/useDevices";
 import useActivityState, { pickActivity } from "./hooks/useActivityState";
 import useAlerts from "./hooks/useAlerts";
 import useIncidents from "./hooks/useIncidents";
 import useTripInsights from "./hooks/useTripInsights";
-import useSafetyAssessments from "./hooks/useSafetyAssessments";
+import useSafetyAssessments, { pickAssessment } from "./hooks/useSafetyAssessments";
 import SafetyPanel from "./components/SafetyPanel";
 import RiskLayerPanel from "./components/RiskLayerPanel";
 import useRiskZones from "./hooks/useRiskZones";
@@ -43,10 +45,12 @@ export default function App() {
   const { devices } = useDevices();
   const { activity } = useActivityState();
   const { alerts, openCount, acknowledge, resolve } = useAlerts();
-  const { assessments: safetyAssessments } = useSafetyAssessments();
+  const { assessments: rawSafetyAssessments } = useSafetyAssessments();
   const { incidents, urgentCount, act: actOnIncident } = useIncidents();
   const { insights: tripInsights } = useTripInsights();
   const [showIncidents, setShowIncidents] = useState(false);
+  const [showAgent, setShowAgent] = useState(false);
+  const agent = useAgent(auth?.role === "admin");
 
   // Risk overlays: heat map of recorded hazard zones, past-alert heat, tourist clusters / density.
   const [riskOptions, setRiskOptions] = useState({
@@ -85,8 +89,7 @@ export default function App() {
   const [showIdPanel, setShowIdPanel] =
     useState(false);
 
-  const [safetyTarget, setSafetyTarget] =
-    useState(null);
+  const [safetyOpen, setSafetyOpen] = useState(false);
 
   const [travelCards, setTravelCards] =
     useState([]);
@@ -108,6 +111,15 @@ export default function App() {
   const liveSelectedCard = useMemo(
     () => (selectedCard && travelCards.find((c) => c.id === selectedCard.id)) || selectedCard,
     [selectedCard, travelCards]);
+  // One safety reading per device key, with the traveller-level fallback (see pickAssessment).
+  const safetyAssessments = useMemo(() => {
+    const out = {};
+    for (const [key, device] of Object.entries(devices)) {
+      const row = pickAssessment(rawSafetyAssessments, key, device);
+      if (row) out[key] = row;
+    }
+    return out;
+  }, [devices, rawSafetyAssessments]);
   const selectedDevice = selected ? devices[selected] : null;
   const selectedInsight = selected ? tripInsights[selected] : null;
 
@@ -197,6 +209,8 @@ export default function App() {
         onOpenAlerts={() => setShowAlertsPanel(true)}
         urgentIncidentCount={urgentCount}
         onOpenIncidents={auth?.role === "admin" ? () => setShowIncidents(true) : undefined}
+        agentAttention={agent.attention}
+        onOpenAgent={auth?.role === "admin" ? () => setShowAgent(true) : undefined}
       />
 
       <div className="layout">
@@ -246,7 +260,7 @@ export default function App() {
             onOpenNearby={setNearbyTarget}
             safetyAssessment={safetyAssessments[selected]}
             insight={tripInsights[selected]}
-            onOpenSafety={setSafetyTarget}
+            onOpenSafety={() => setSafetyOpen(true)}
             onToggleLayers={() => setShowMapLayers((open) => !open)}
             mapLayersOpen={showMapLayers}
           />
@@ -285,6 +299,7 @@ export default function App() {
       {showIdPanel && (
         <UserIdPanel
           devices={devices}
+          travelCards={travelCards}
           onClose={() =>
             setShowIdPanel(false)
           }
@@ -300,6 +315,12 @@ export default function App() {
           onResolve={resolve}
           onClose={() => setShowAlertsPanel(false)}
         />
+      )}
+
+      {/* Safety agent: cases, verification trail, E-FIR drafts (admin only; RLS + RPC checks enforce it server-side) */}
+      {showAgent && auth?.role === "admin" && (
+        <AgentPanel agent={agent} travelCards={travelCards} onClose={() => setShowAgent(false)}
+          onLocate={(id) => { setSelected(id); }} />
       )}
 
       {/* Incidents (admin only; RLS enforces this server-side too) */}
@@ -328,10 +349,12 @@ export default function App() {
           onClose={() => setNearbyTarget(null)}
         />
       )}
-      {safetyTarget && (
+      {safetyOpen && selected && (
+        // Always openable: while the first assessment of a trip is still being computed the panel says so and
+        // fills in by itself as soon as the row arrives (safetyAssessments is live), instead of a dead button.
         <SafetyPanel
-          assessment={safetyTarget}
-          onClose={() => setSafetyTarget(null)}
+          assessment={safetyAssessments[selected] || { pending: true }}
+          onClose={() => setSafetyOpen(false)}
         />
       )}
     </>

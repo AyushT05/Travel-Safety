@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import { cleanAlertMessage } from "../utils/routeGap";
 
 const TYPE_LABEL = {
   panic: "Panic button",
@@ -35,7 +36,8 @@ export default function AlertsPanel({ alerts, travelCards = [], onAcknowledge, o
           )}
 
           {alerts.map((a) => {
-            const card = travelCards.find((c) => c.user_id === a.user_id);
+            // Match the trip the alert belongs to first (a traveller can have several cards), then the traveller.
+            const card = travelCards.find((c) => c.id === a.travel_card_id) || travelCards.find((c) => c.user_id === a.user_id);
             const name = card?.full_name || `${a.user_id.slice(0, 8)}…`;
 
             return (
@@ -52,7 +54,7 @@ export default function AlertsPanel({ alerts, travelCards = [], onAcknowledge, o
                   {a.lat != null && a.lon != null && ` · ${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`}
                 </div>
 
-                {a.message && <div className="alert-message">{a.message}</div>}
+                {a.message && <div className="alert-message">{cleanAlertMessage(a.message)}</div>}
 
                 {isAdmin && a.status !== "resolved" && (
                   <div className="alert-actions">

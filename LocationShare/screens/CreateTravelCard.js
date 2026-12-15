@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import PlaceField from '../components/PlaceField';
 import { summarizeRisk, worstSeverity, SEVERITY_ORDER } from '../lib/placeRisk';
-import { View, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator, Platform, Alert, Modal } from 'react-native';
+import { View, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator, Platform, Alert, Modal, Switch } from 'react-native';
 import { Text, TextInput } from '../components/Text';
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
@@ -10,6 +10,10 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { supabase } from '../lib/supabase';
 import { checkIdNumberFormat } from '../utils/idValidation';
+import { compareDocument } from '../lib/docVerify';
+import * as Crypto from 'expo-crypto';
+import { validateKeyword } from '../lib/voiceKeyword';
+import { saveVoiceKeyword } from '../lib/voiceSecret';
 import { estimateTrip, MODES, MODE_KEYS, formatDuration, haversineKm, parseHHMM } from '../lib/tripEstimate';
 import { validateReturnDate } from '../lib/returnTrip';
 
@@ -51,6 +55,9 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
   //   reasoning?, nameMatch?, message? }
   const [verification, setVerification]     = useState({ status: 'idle' });
   const [verifyOverride, setVerifyOverride] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);   // voice-keyword SOS (the phrase never leaves this phone)
+  const [voicePhrase, setVoicePhrase]   = useState('');
+  const [docText, setDocText] = useState({ status: 'idle' });   // { status, text, source } from the server, read once per file
 
   const [startDate, setStartDate]         = useState(null);
   const [endDate, setEndDate]             = useState(null);
@@ -101,87 +108,63 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
       setDocFile(result.assets[0]);
       setVerification({ status: 'idle' });
       setVerifyOverride(false);
+      readDocument(result.assets[0]);
     }
   }
 
-  // Re-checks automatically whenever the picked file OR the declared
-  // document type changes (so switching "Aadhaar" to "Passport" after
-  // already uploading re-runs the check against the new claim).
-  // Re-checks when the file, declared type, or declared ID number changes.
-  // Debounced because each call is a real, metered API request and the ID
-  // number changes on every keystroke.
-  useEffect(() => {
-    if (!docFile || !docType) return;
-    const timeout = setTimeout(() => verifyDocument(), 800);
-    return () => clearTimeout(timeout);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docFile, docType, idNumber]);
-
-  async function verifyDocument() {
-    setVerification({ status: 'checking' });
+  // The document is READ once, when it is picked (server: PDF text / OCR, AI only as a last resort). Name, mobile and ID
+  // number are then compared LOCALLY and instantly (lib/docVerify.js), so editing a field or switching the ID type
+  // never sends another request. (Previously every change re-ran a metered vision-model call, which exhausted the token
+  // budget so the next upload could not be verified.)
+  async function readDocument(file) {
+    setDocText({ status: 'reading' });
     try {
-      let sourceUri = docFile.uri;
-      let sourceMimeType = docFile.mimeType;
-
-      // Shrink images before sending. A full-resolution phone photo can be
-      // several MB, which is the likely cause of the intermittent "non-2xx"
-      // failures (request size limits). PDFs are rendered server-side
-      // instead. fetch().blob() is used rather than expo-file-system because
-      // that module could not read Expo Go's DocumentPicker cache URIs.
+      let sourceUri = file.uri;
+      let sourceMimeType = file.mimeType;
+      // Photos are shrunk (OCR does not need more than ~1600 px). PDFs go as they are: their text layer is free.
       if (sourceMimeType !== 'application/pdf') {
         const manipulated = await ImageManipulator.manipulateAsync(
-          docFile.uri,
-          [{ resize: { width: 1600 } }],
-          { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG }
+          file.uri, [{ resize: { width: 1600 } }], { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG }
         );
         sourceUri = manipulated.uri;
         sourceMimeType = 'image/jpeg';
       }
-
-      const response = await fetch(sourceUri);
-      const blob = await response.blob();
+      const blob = await (await fetch(sourceUri)).blob();
       const base64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = reject;
         reader.onload = () => resolve(reader.result.split(',')[1]);
         reader.readAsDataURL(blob);
       });
-
       const { data, error } = await supabase.functions.invoke('verify-document', {
-        body: {
-          imageBase64: base64,
-          mimeType: sourceMimeType,
-          docType,
-          fullName,
-          declaredIdNumber: idNumber,
-        },
+        body: { fileBase64: base64, mimeType: sourceMimeType },
       });
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
-      setVerification({ status: 'done', ...data });
+      setDocText({ status: 'done', text: data?.text || '', source: data?.source || 'none', reason: data?.reason });
     } catch (e) {
-      // The real reason lives in e.context (the response body), not in
-      // e.message, which is only the generic "non-2xx" wrapper.
-      if (e?.context?.json) {
-        e.context.json().then(
-          (body) => console.error('verifyDocument failed, server said:', body),
-          () => console.error('verifyDocument failed:', e)
-        );
-      } else {
-        console.error('verifyDocument failed:', e);
-      }
-      // Fail open: a hiccup in the automatic check is not evidence the
-      // document is invalid.
-      setVerification({
-        status: 'error',
-        message: 'Automatic check unavailable right now -- continuing without it.',
-      });
+      console.error('readDocument failed:', e?.message ?? e);
+      // Fail open: a hiccup in the automatic check is not evidence the document is invalid.
+      setDocText({ status: 'error' });
     }
   }
 
+  // Cheap, local, runs on every edit.
+  useEffect(() => {
+    if (!docFile || !docType) { setVerification({ status: 'idle' }); return; }
+    if (docText.status === 'reading') { setVerification({ status: 'checking' }); return; }
+    if (docText.status === 'error') {
+      setVerification({ status: 'error', message: 'Automatic check unavailable right now -- continuing without it.' });
+      return;
+    }
+    if (docText.status !== 'done') return;
+    const r = compareDocument({ text: docText.text }, { docType, fullName, mobile, idNumber });
+    setVerification({ status: 'done', ...r });
+  }, [docText, docFile, docType, fullName, mobile, idNumber]);
+
   const verificationBlocksContinue =
     verification.status === 'done' &&
-    (verification.verdict === 'likely_invalid' || verification.idNumberMatch === false) &&
+    (verification.verdict === 'likely_invalid' || verification.idNumberMatch === false || verification.mobileMatch === false) &&
     !verifyOverride;
 
   async function handleSubmit() {
@@ -189,8 +172,14 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
     if (validEmergency.length < 3) {
       Alert.alert('Required', 'Please add at least 3 emergency contacts.'); return;
     }
+    let voiceCheck = null;
+    if (voiceEnabled) {
+      voiceCheck = validateKeyword(voicePhrase);
+      if (!voiceCheck.ok) { Alert.alert('Voice SOS phrase', voiceCheck.reason); return; }
+    }
     setSaving(true);
     try {
+      const cardId = Crypto.randomUUID();
       let documentUrl = null;
       if (docFile) {
         const ext  = docFile.name.split('.').pop();
@@ -277,17 +266,21 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
         companions: companions.filter(c => c.name.trim()),
         emergency_contacts: validEmergency,
         disclaimer_accepted: true, status: 'upcoming',
+        // the id is chosen here so the voice phrase can be saved on this phone under it
+        id: cardId,
+        ...(voiceEnabled ? { voice_sos_enabled: true } : {}),
       };
 
       let { error } = await supabase.from('travel_cards').insert(cardPayload);
       // Older database (migration not applied yet): drop whichever optional column it does not know.
       for (let i = 0; error?.message && i < 6; i++) {
-        const col = ['planned_route', 'transport_mode', 'departure_time', 'eta_plan', 'return_date']
+        const col = ['planned_route', 'transport_mode', 'departure_time', 'eta_plan', 'return_date', 'voice_sos_enabled']
           .find(c => error.message.includes(c) && c in cardPayload);
         if (!col) break;
         delete cardPayload[col];
         ({ error } = await supabase.from('travel_cards').insert(cardPayload));
       }
+      if (!error && voiceEnabled && voiceCheck?.ok) await saveVoiceKeyword(cardId, voicePhrase).catch(() => {});
       if (error) Alert.alert('Error', error.message);
       else Alert.alert(
         'Travel card created',
@@ -476,11 +469,20 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
                       The number on the document ({verification.extractedIdNumber || 'unclear'}) doesn't match what you entered.
                     </Text>
                   )}
+                  {verification.mobileMatch === false && (
+                    <Text style={s.verifyNameWarning}>The mobile number on the document doesn't match the one you entered.</Text>
+                  )}
+                  {verification.mobileMatch === true && (
+                    <Text style={s.verifyIdMatchGood}>Mobile number matches the document.</Text>
+                  )}
+                  {verification.nameMatch === true && (
+                    <Text style={s.verifyIdMatchGood}>Name matches the document.</Text>
+                  )}
                   {verification.idNumberMatch === true && (
                     <Text style={s.verifyIdMatchGood}>Document number matches what you entered.</Text>
                   )}
 
-                  {(verification.verdict === 'likely_invalid' || verification.idNumberMatch === false) && (
+                  {(verification.verdict === 'likely_invalid' || verification.idNumberMatch === false || verification.mobileMatch === false) && (
                     <TouchableOpacity
                       style={s.overrideRow}
                       onPress={() => setVerifyOverride(v => !v)}
@@ -514,6 +516,8 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
                 if (verificationBlocksContinue) {
                   const reason = verification.idNumberMatch === false
                     ? "The ID number on the document doesn't match what you entered."
+                    : verification.mobileMatch === false
+                    ? "The mobile number on the document doesn't match what you entered."
                     : "This doesn't look like a valid document of the selected type.";
                   Alert.alert(
                     'Document check failed',
@@ -761,6 +765,30 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
               </View>
             ))}
             <AddRowBtn label="Add more contacts" onPress={() => setEmergency([...emergency, { name: '', phone: '' }])} />
+
+            {/* Voice SOS */}
+            <View style={s.groupCard}>
+              <View style={s.groupCardHeader}>
+                <View style={s.groupCardTitleRow}>
+                  <Feather name="mic" size={16} color="#1B4332" />
+                  <Text style={s.groupCardTitle}>Voice SOS (optional)</Text>
+                </View>
+                <Switch value={voiceEnabled} onValueChange={setVoiceEnabled} trackColor={{ true: '#1B4332' }} />
+              </View>
+              <Text style={s.pageDesc}>
+                Start an SOS hands-free by saying a secret phrase twice. You arm it for 15, 30 or 60 minutes from the journey
+                screen, so the microphone is never on all the time. You get 10 seconds to cancel.
+              </Text>
+              {voiceEnabled && (
+                <>
+                  <FInput value={voicePhrase} onChange={setVoicePhrase} placeholder="Secret phrase, e.g. purple elephant" />
+                  <Text style={s.pageDesc}>
+                    Choose an unusual word or 2 to 3 words (not "help"). The phrase is stored only on this phone: it is never
+                    uploaded and nobody else, including the safety team, can see it.
+                  </Text>
+                </>
+              )}
+            </View>
 
             {/* Summary */}
             <View style={s.summaryCard}>
