@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, RefreshControl, Platform, Alert, Share, Modal, Image } from 'react-native';
+import { View, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, RefreshControl, Platform, Alert, Share, Modal, Image, KeyboardAvoidingView } from 'react-native';
 import { Text, TextInput, DISPLAY } from '../components/Text';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 import PanicButton from '../components/PanicButton';
+import { TOP_INSET } from '../lib/ui';
 import { stopAllTracking } from '../lib/trackingControl';
 import { getTrackingContext, deleteQueuedLocationsForCard } from '../lib/localDb';
 
@@ -117,6 +118,9 @@ export default function HomeScreen({ user, onCreateCard, onStartTracking, sessio
   }
 
   const activeCard = cards.find(c => c.start_date <= today && c.end_date >= today);
+  // For an offline SOS from the home screen, text the emergency contacts of the active trip (or the
+  // most recent card if none is active today).
+  const sosContacts = (activeCard || cards[0])?.emergency_contacts || [];
 
   return (
     <View style={{ flex: 1, backgroundColor: '#F2F7F3' }}>
@@ -146,7 +150,7 @@ export default function HomeScreen({ user, onCreateCard, onStartTracking, sessio
         contentContainerStyle={{ padding: 20, paddingTop: 8, paddingBottom: 60 }}
       >
         <View style={{ marginBottom: 16 }}>
-          <PanicButton user={user} />
+          <PanicButton user={user} contacts={sosContacts} travellerName={name} />
         </View>
 
         {sessionBanner}
@@ -390,9 +394,14 @@ function EditCardModal({ card, onClose, onSaved }) {
           </TouchableOpacity>
         </View>
 
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
         <ScrollView
-          contentContainerStyle={{ padding: 24, paddingBottom: 48 }}
+          contentContainerStyle={{ padding: 24, paddingBottom: 140 }}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
           showsVerticalScrollIndicator={false}
         >
           <SectionHead title="Basic Info" />
@@ -462,6 +471,7 @@ function EditCardModal({ card, onClose, onSaved }) {
             }
           </TouchableOpacity>
         </ScrollView>
+        </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -528,7 +538,7 @@ function formatDate(d) {
 const s = StyleSheet.create({
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingTop: Platform.OS === 'ios' ? 56 : 40, paddingBottom: 16,
+    paddingHorizontal: 20, paddingTop: TOP_INSET, paddingBottom: 16,
   },
   headerGreeting: { fontSize: 13, color: '#6F8378', fontWeight: '500', marginBottom: 2 },
   headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12, marginRight: 14 },
@@ -653,7 +663,7 @@ const s = StyleSheet.create({
 const m = StyleSheet.create({
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingTop: Platform.OS === 'ios' ? 56 : 36, paddingBottom: 16,
+    paddingHorizontal: 20, paddingTop: TOP_INSET, paddingBottom: 16,
     backgroundColor: '#F2F7F3', borderBottomWidth: 1, borderBottomColor: '#DAE6DD',
   },
   closeBtn: {

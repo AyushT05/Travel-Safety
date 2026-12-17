@@ -189,6 +189,79 @@ export function estimateTrip({ mode, legs, departureTime = null }) {
   };
 }
 
+// Same idea as estimateTrip, but every leg carries its OWN transport mode (the traveller unticked
+// "same transport the whole way" and may, for example, take a train, then a taxi, then fly home).
+//   legs: [{ from, to, roadKm?, roadMin?, straightKm?, mode }]
+// Moving time is summed per leg with that leg's mode. En-route breaks (meals, rest, overnight halts)
+// are planned once over the whole moving time using a representative STOPPING mode — if no leg is a
+// stopping mode (e.g. train + flight only) there are no en-route halts. Boarding/exit buffers come
+// from the first and last legs' modes (you set out once and arrive once).
+export function estimateMultiModeTrip({ legs, departureTime = null }) {
+  const list = legs || [];
+  if (!list.length) return null;
+
+  const parsed = parseHHMM(departureTime);
+  const assumedDeparture = parsed == null;
+  const departMin = parsed ?? parseHHMM(DEFAULT_DEPARTURE);
+
+  const legOut = [];
+  let movingTotal = 0, kmTotal = 0, known = 0;
+  let firstMode = null, lastKnownMode = null;
+  for (const leg of list) {
+    const mode = MODES[leg.mode] ? leg.mode : null;
+    if (!mode) { legOut.push({ from: leg.from ?? null, to: leg.to ?? null, mode: leg.mode ?? null, distance_km: null, moving_min: null }); continue; }
+    if (!firstMode) firstMode = mode;
+    const r = legMoving(mode, leg);
+    legOut.push({ from: leg.from ?? null, to: leg.to ?? null, mode, distance_km: r.distanceKm, moving_min: r.movingMin });
+    if (r.movingMin != null) { movingTotal += r.movingMin; kmTotal += r.distanceKm; known += 1; lastKnownMode = mode; }
+  }
+  if (!known) return null;
+
+  // Representative stopping mode for break planning: the stopping mode with the SHORTEST rest interval
+  // among the legs (the one that forces the most halts), so breaks are not under-counted.
+  const stopMode = legOut
+    .map((l) => l.mode).filter((mk) => mk && MODES[mk]?.stops)
+    .sort((a, b) => (MODES[a].restEveryMin ?? 1e9) - (MODES[b].restEveryMin ?? 1e9))[0] || null;
+
+  const breaks = stopMode ? planBreaks(stopMode, movingTotal, departMin) : [];
+  const breakMin = breaks.reduce((s, b) => s + b.durationMin, 0);
+  const bufferMin = (MODES[firstMode]?.preMin ?? 0) + (MODES[lastKnownMode]?.postMin ?? 0);
+  const totalMin = movingTotal + breakMin + bufferMin;
+  const overnight = breaks.filter((b) => b.type === 'overnight').length;
+  const longestStop = breaks.reduce((mx, b) => (b.type === 'overnight' ? mx : Math.max(mx, b.durationMin)), 0);
+
+  const modesUsed = [...new Set(legOut.map((l) => l.mode).filter((mk) => MODES[mk]))];
+  const assumptions = [
+    assumedDeparture
+      ? `Assumed a ${DEFAULT_DEPARTURE} departure (none given); meal stops depend on the clock.`
+      : `Departure at ${fmtHHMM(departMin)}.`,
+    `Different transport per leg: ${modesUsed.map((mk) => MODES[mk].label).join(', ')}.`,
+    'Speeds are typical averages, not live traffic; allow extra time for weather, ghats and festivals.',
+  ];
+  if (list.length > known) assumptions.push('Some legs had no coordinates, so they are not counted.');
+  if (bufferMin) assumptions.push(`Includes ${bufferMin} min of check-in / boarding / exit buffer.`);
+
+  return {
+    version: ETA_VERSION,
+    mode: 'mixed',
+    modes: modesUsed,
+    departure_time: assumedDeparture ? null : fmtHHMM(departMin),
+    assumed_departure: assumedDeparture,
+    distance_km: round1(kmTotal),
+    moving_min: movingTotal,
+    break_min: breakMin,
+    buffer_min: bufferMin,
+    total_min: totalMin,
+    arrival_clock: fmtHHMM(departMin + totalMin),
+    arrival_day_offset: Math.floor((departMin + totalMin) / 1440),
+    overnight_halts: overnight,
+    longest_planned_stop_min: longestStop,
+    legs: legOut,
+    breaks: breaks.map((b) => ({ type: b.type, label: b.label, after_moving_min: b.afterMovingMin, clock: fmtHHMM(b.clockMin), duration_min: b.durationMin })),
+    assumptions,
+  };
+}
+
 export function formatDuration(min) {
   if (min == null || !isFinite(min)) return '--';
   const m = Math.round(min);

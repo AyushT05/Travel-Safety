@@ -15,7 +15,7 @@ const TONES = {
 // One confirm tap, then the SOS is written to the phone's own storage before any
 // network call. The status card below tells the truth about where it is:
 // saved locally -> sending -> delivered to server -> acknowledged by a person.
-export default function PanicButton({ user, travelCardId = null, style }) {
+export default function PanicButton({ user, travelCardId = null, contacts = [], travellerName = null, style }) {
   const [busy, setBusy] = useState(false);
   const [eventId, setEventId] = useState(null);
   const [row, setRow] = useState(null);
@@ -44,7 +44,7 @@ export default function PanicButton({ user, travelCardId = null, style }) {
   async function send() {
     setBusy(true);
     try {
-      const id = await triggerSos({ user, travelCardId });
+      const id = await triggerSos({ user, travelCardId, contacts, travellerName });
       setEventId(id);
       await refresh(id);
     } catch (e) {
@@ -58,6 +58,9 @@ export default function PanicButton({ user, travelCardId = null, style }) {
     try {
       const status = await openSmsComposer(row.event_id, JSON.parse(row.payload));
       if (status === 'composer_sent') await setSmsStatusAndNotify(row.event_id, 'composer_sent');
+      else if (status === 'unavailable') {
+        Alert.alert('Cannot send SMS', 'No emergency contact number is available on this phone, or this device cannot send SMS. Call 112 now.');
+      }
     } catch (e) {
       Alert.alert('Could not open SMS', `${e?.message ?? e}. Call 112 now.`);
     }

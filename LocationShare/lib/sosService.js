@@ -9,7 +9,7 @@ import { flush } from './sync';
 const LIVE_FIX_TIMEOUT_MS = 4000;
 const RELIABLE_ACCURACY_M = 100;
 
-function sosPayload({ user, travelCardId, observedAt, fix, trigger = null }) {
+function sosPayload({ user, travelCardId, observedAt, fix, trigger = null, contacts = [], travellerName = null }) {
   return {
     user_id: user.id,
     travel_card_id: travelCardId ?? null,
@@ -20,6 +20,10 @@ function sosPayload({ user, travelCardId, observedAt, fix, trigger = null }) {
     location_observed_at: fix ? new Date(fix.observedAt).toISOString() : null,
     location_source: fix?.source ?? null, // 'live' | 'last_known' | null
     trigger,                               // null (button) | 'voice'
+    // For the offline SMS fallback only. Stays on this phone's outbox; the server `alerts` row is
+    // built from explicit columns in lib/sync.js, so these are never uploaded.
+    sms_recipients: (contacts || []).map((c) => (typeof c === 'string' ? c : c?.phone)).filter(Boolean),
+    traveller_name: travellerName || user.user_metadata?.full_name || null,
   };
 }
 
@@ -39,9 +43,10 @@ async function tryLiveFix(timeoutMs) {
   } catch { return null; }
 }
 
-export async function triggerSos({ user, travelCardId, trigger = null }) {
+export async function triggerSos({ user, travelCardId, trigger = null, contacts = [], travellerName = null }) {
   const eventId = Crypto.randomUUID();
   const observedAt = Date.now();
+  const meta = { contacts, travellerName };
 
   // 1. Save immediately, using the last reliable fix. Held back from the sender for the
   //    few seconds we give GPS; if the app dies meanwhile it is sent on next start.
@@ -49,17 +54,17 @@ export async function triggerSos({ user, travelCardId, trigger = null }) {
   const lastFix = last ? { ...last, source: 'last_known' } : null;
   await enqueue({
     eventId, kind: 'sos',
-    payload: sosPayload({ user, travelCardId, observedAt, fix: lastFix, trigger }),
+    payload: sosPayload({ user, travelCardId, observedAt, fix: lastFix, trigger, ...meta }),
     nextRetryAt: Date.now() + LIVE_FIX_TIMEOUT_MS + 500,
   });
 
   // 2. Try to improve the position, bounded. Only applies while the row is still queued.
   const live = await tryLiveFix(LIVE_FIX_TIMEOUT_MS);
   if (live) {
-    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: live, trigger }));
+    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: live, trigger, ...meta }));
     if (live.accuracy == null || live.accuracy <= RELIABLE_ACCURACY_M) await saveLastFix(live);
   } else {
-    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: lastFix, trigger }));
+    await updateQueuedPayload(eventId, sosPayload({ user, travelCardId, observedAt, fix: lastFix, trigger, ...meta }));
   }
 
   // 3. Deliver (fire-and-forget; the UI follows progress through the outbox status).
@@ -81,13 +86,13 @@ export function describeSos(row) {
       return { tone: 'warn', title: 'Sending…', body: 'Saved on this phone. Trying to reach the server now.' };
     default:
       if (row.sms_status === 'sent') {
-        return { tone: 'warn', title: 'SOS texted from your phone', body: 'Your position was sent by SMS to the help desk number. Delivery is not confirmed, and the internet route is still retrying. If you can, also call 112.', action: null };
+        return { tone: 'warn', title: 'SOS texted to your emergency contacts', body: 'Your position was sent by SMS to your emergency contacts. Delivery is not confirmed, and the internet route is still retrying. If you can, also call 112.', action: null };
       }
       if (row.sms_status === 'composer_sent') {
-        return { tone: 'warn', title: 'SMS handed to your messaging app', body: 'Make sure it was actually sent. Delivery is not confirmed. If you can, also call 112.', action: null };
+        return { tone: 'warn', title: 'SMS handed to your messaging app', body: 'Make sure it was actually sent to your emergency contacts. Delivery is not confirmed. If you can, also call 112.', action: null };
       }
       if (row.sms_status === 'needs_user') {
-        return { tone: 'bad', title: 'NOT delivered yet: send by SMS', body: 'No internet. Tap the button to text your SOS and position to the help desk. If you can, also call 112.', action: 'sms_composer' };
+        return { tone: 'bad', title: 'NOT delivered yet: send by SMS', body: 'No internet. Tap the button to text your SOS and position to your emergency contacts. If you can, also call 112.', action: 'sms_composer' };
       }
       return row.attempts > 0
         ? { tone: 'bad', title: 'NOT delivered yet', body: 'Saved on this phone and retrying automatically. No one has been alerted. Call 112 if you can.', action: null }

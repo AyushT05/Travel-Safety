@@ -20,6 +20,7 @@ import { sessionFor, getSession, patchSession, subscribeSession, handleForegroun
 import { stopAllTracking } from '../lib/trackingControl';
 import { legFor, resumeIsDue } from '../lib/returnTrip';
 import { MODES, formatDuration } from '../lib/tripEstimate';
+import { TOP_INSET } from '../lib/ui';
 import { classifyFreshness } from '../lib/locationQuality';
 import VoiceSosControl from '../components/VoiceSosControl';
 import { logDeviceEvent } from '../lib/deviceEvents';
@@ -255,7 +256,8 @@ export default function ActiveTracking({ user, card, onStop }) {
       </View>
 
       <View style={{ paddingHorizontal: 20, marginBottom: 4 }}>
-        <PanicButton user={user} travelCardId={card.id} />
+        <PanicButton user={user} travelCardId={card.id}
+          contacts={card.emergency_contacts || []} travellerName={card.full_name} />
         <VoiceSosControl user={user} card={card} />
       </View>
 
@@ -401,7 +403,12 @@ export default function ActiveTracking({ user, card, onStop }) {
           <InfoRow label="Traveller" value={card.full_name} />
           <InfoRow label="Dates" value={`${card.start_date}  →  ${card.end_date}`} />
           {places.length > 0 && <InfoRow label="Route" value={places.join(' → ')} />}
-          {MODES[card.transport_mode] && <InfoRow label="Travelling by" value={MODES[card.transport_mode].label} />}
+          {card.transport_legs?.length ? (
+            <InfoRow label="Travelling by"
+              value={card.transport_legs.map(l => `${l.leg === 'return' ? 'Return: ' : ''}${MODES[l.mode]?.label || l.mode}`).join(' · ')} />
+          ) : MODES[card.transport_mode] ? (
+            <InfoRow label="Travelling by" value={MODES[card.transport_mode].label} />
+          ) : null}
           {card.eta_plan?.total_min != null && (
             <InfoRow label="Estimated time"
               value={`${formatDuration(card.eta_plan.total_min)}${card.eta_plan.break_min ? ` (includes ${formatDuration(card.eta_plan.break_min)} of breaks)` : ''}`} />
@@ -452,7 +459,7 @@ function InfoRow({ label, value }) {
 const s = StyleSheet.create({
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingTop: Platform.OS === 'ios' ? 56 : 36, paddingBottom: 16,
+    paddingHorizontal: 20, paddingTop: TOP_INSET, paddingBottom: 16,
   },
   backBtn: {
     width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff',

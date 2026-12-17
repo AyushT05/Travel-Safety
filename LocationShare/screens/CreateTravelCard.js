@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import PlaceField from '../components/PlaceField';
 import { summarizeRisk, worstSeverity, SEVERITY_ORDER } from '../lib/placeRisk';
-import { View, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator, Platform, Alert, Modal, Switch } from 'react-native';
+import { View, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator, Platform, Alert, Modal, Switch, KeyboardAvoidingView } from 'react-native';
 import { Text, TextInput } from '../components/Text';
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
@@ -14,8 +14,9 @@ import { compareDocument } from '../lib/docVerify';
 import * as Crypto from 'expo-crypto';
 import { validateKeyword } from '../lib/voiceKeyword';
 import { saveVoiceKeyword } from '../lib/voiceSecret';
-import { estimateTrip, MODES, MODE_KEYS, formatDuration, haversineKm, parseHHMM } from '../lib/tripEstimate';
+import { estimateTrip, estimateMultiModeTrip, MODES, MODE_KEYS, formatDuration, haversineKm, parseHHMM } from '../lib/tripEstimate';
 import { validateReturnDate } from '../lib/returnTrip';
+import { TOP_INSET } from '../lib/ui';
 
 const STEPS = ['Notice', 'Details', 'Trip', 'Contacts'];
 
@@ -39,6 +40,23 @@ function toDbDate(d) {
 function toDisplayDate(d) {
   if (!d) return 'Select date';
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+// Departure time is stored as a 'HH:MM' string (what the ETA engine and the database expect), but is
+// now picked from a clock. These convert between the string and the Date the picker works with.
+function hhmmToDate(hhmm) {
+  const d = new Date();
+  const m = parseHHMM(hhmm);
+  d.setHours(m == null ? 7 : Math.floor(m / 60), m == null ? 0 : m % 60, 0, 0);
+  return d;
+}
+function dateToHHMM(d) {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function toDisplayTime(hhmm) {
+  const m = parseHHMM(hhmm);
+  if (m == null) return 'Select time';
+  return hhmmToDate(hhmm).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 }
 
 export default function CreateTravelCard({ user, onDone, onBack }) {
@@ -65,7 +83,12 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
   const [showEndPicker, setShowEndPicker]     = useState(false);
   // Transport + optional return trip
   const [transportMode, setTransportMode]   = useState('car');
+  // Same transport the whole way (default), or a different mode per leg + for the return.
+  const [sameTransport, setSameTransport]   = useState(true);
+  const [legModes, setLegModes]             = useState({});       // { leg0: 'train', leg1: 'car', return: 'flight' }
+  const setLegMode = (key, mode) => setLegModes(prev => ({ ...prev, [key]: mode }));
   const [departureTime, setDepartureTime]   = useState('');      // 'HH:MM', optional
+  const [showDeparturePicker, setShowDeparturePicker] = useState(false);
   const [returnDate, setReturnDate]         = useState(null);    // optional
   const [showReturnPicker, setShowReturnPicker] = useState(false);
 
@@ -86,7 +109,9 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
   const [placeInfo, setPlaceInfo] = useState({ start: null, dest: null, stops: [] });
   const setStopInfo = (i, v) => setPlaceInfo(p => { const stops = [...p.stops]; stops[i] = v; return { ...p, stops }; });
 
-  const [companions, setCompanions] = useState([{ name: '', phone: '' }]);
+  // You are always travelling (added automatically as Person 1 on submit). This list is the OTHERS
+  // coming with you.
+  const [companions, setCompanions] = useState([]);
   const [emergency, setEmergency]   = useState([
     { name: '', phone: '' },
     { name: '', phone: '' },
@@ -239,13 +264,25 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
         placeDetails.push({ _type: 'planned_route', ...plannedRoute });
       }
 
-      // Time estimate for the chosen mode. Road legs come from the routing result when we have it
-      // (OSRM returns one leg per consecutive pair); otherwise straight-line distance is used.
-      const etaPlan = estimateTrip({
-        mode: transportMode,
-        departureTime: departureTime.trim() || null,
-        legs: buildLegs(validWaypoints, plannedRoute?.legs),
-      });
+      // Time estimate. Road legs come from the routing result when we have it (OSRM returns one leg
+      // per consecutive pair); otherwise straight-line distance is used. With per-leg transport the
+      // estimate sums each leg under its own mode.
+      const modeFor = (key) => legModes[key] || transportMode;
+      const outboundLegs = buildLegs(validWaypoints, plannedRoute?.legs);
+      // transport_legs: one entry per outbound leg, plus the return leg (destination -> start) when a
+      // return trip is planned. Only stored when transport actually varies.
+      const transportLegs = [
+        ...outboundLegs.map((leg, i) => ({ from: leg.from, to: leg.to, mode: modeFor(`leg${i}`) })),
+        ...(returnDate && validWaypoints.length >= 2
+          ? [{ from: validWaypoints[validWaypoints.length - 1].name, to: validWaypoints[0].name, mode: modeFor('return'), leg: 'return' }]
+          : []),
+      ];
+      const etaPlan = sameTransport
+        ? estimateTrip({ mode: transportMode, departureTime: departureTime.trim() || null, legs: outboundLegs })
+        : estimateMultiModeTrip({
+            departureTime: departureTime.trim() || null,
+            legs: outboundLegs.map((leg, i) => ({ ...leg, mode: modeFor(`leg${i}`) })),
+          });
 
       const cardPayload = {
         user_id: user.id, full_name: fullName, mobile,
@@ -259,11 +296,14 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
         places,
         place_details: placeDetails,
         planned_route: plannedRoute,
-        transport_mode: transportMode,
+        transport_mode: sameTransport ? transportMode : (transportLegs[0]?.mode || transportMode),
+        same_transport: sameTransport,
+        transport_legs: sameTransport ? null : transportLegs,
         departure_time: parseHHMM(departureTime) != null ? departureTime.trim() : null,
         eta_plan: etaPlan,
         return_date: returnDate ? toDbDate(returnDate) : null,
-        companions: companions.filter(c => c.name.trim()),
+        // You are Person 1; the rest of the list are the others travelling with you.
+        companions: [{ name: fullName.trim(), phone: mobile.trim(), self: true }, ...companions.filter(c => c.name.trim())],
         emergency_contacts: validEmergency,
         disclaimer_accepted: true, status: 'upcoming',
         // the id is chosen here so the voice phrase can be saved on this phone under it
@@ -273,8 +313,8 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
 
       let { error } = await supabase.from('travel_cards').insert(cardPayload);
       // Older database (migration not applied yet): drop whichever optional column it does not know.
-      for (let i = 0; error?.message && i < 6; i++) {
-        const col = ['planned_route', 'transport_mode', 'departure_time', 'eta_plan', 'return_date', 'voice_sos_enabled']
+      for (let i = 0; error?.message && i < 8; i++) {
+        const col = ['planned_route', 'transport_mode', 'same_transport', 'transport_legs', 'departure_time', 'eta_plan', 'return_date', 'voice_sos_enabled']
           .find(c => error.message.includes(c) && c in cardPayload);
         if (!col) break;
         delete cardPayload[col];
@@ -319,9 +359,15 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
         </View>
       )}
 
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
+      >
       <ScrollView
-        contentContainerStyle={{ padding: 24, paddingBottom: 48 }}
+        contentContainerStyle={{ padding: 24, paddingBottom: 140 }}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         showsVerticalScrollIndicator={false}
       >
         {/* STEP 0 -- Disclaimer */}
@@ -559,6 +605,9 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
                 />
               </View>
             </View>
+            <Text style={s.hintText}>
+              End date is the last day of your trip — the day you expect to be back home.
+            </Text>
 
             <DatePickerSheet
               visible={showStartPicker}
@@ -578,24 +627,67 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
               onChange={setEndDate}
             />
 
-            <FLabel text="How are you travelling?" />
-            <View style={s.chipRow}>
-              {MODE_KEYS.map(k => (
-                <TouchableOpacity key={k} style={[s.chip, transportMode === k && s.chipActive]}
-                  onPress={() => setTransportMode(k)} activeOpacity={0.8}>
-                  <Text style={[s.chipText, transportMode === k && s.chipTextActive]}>{MODES[k].label}</Text>
-                </TouchableOpacity>
-              ))}
+            {/* Same mode the whole way (default), or a different mode per leg + for the return. */}
+            <View style={s.sameRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.sameLabel}>Same transport the whole way</Text>
+                <Text style={s.sameHint}>Turn off if the mode changes on the way or coming back.</Text>
+              </View>
+              <Switch value={sameTransport} onValueChange={setSameTransport} trackColor={{ true: '#1B4332' }} />
             </View>
 
-            <FLabel text="Departure time (optional, 24 h, e.g. 06:30)" />
-            <FInput value={departureTime} onChange={setDepartureTime} placeholder="HH:MM" keyboard="numbers-and-punctuation" />
+            {sameTransport ? (
+              <>
+                <FLabel text="How are you travelling?" />
+                <View style={s.chipRow}>
+                  {MODE_KEYS.map(k => (
+                    <TouchableOpacity key={k} style={[s.chip, transportMode === k && s.chipActive]}
+                      onPress={() => setTransportMode(k)} activeOpacity={0.8}>
+                      <Text style={[s.chipText, transportMode === k && s.chipTextActive]}>{MODES[k].label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </>
+            ) : (
+              <View style={s.legHintBox}>
+                <Feather name="git-branch" size={14} color="#52796F" />
+                <Text style={s.legHintText}>
+                  You'll pick the transport for each leg under “Transport for each leg”, below your route.
+                </Text>
+              </View>
+            )}
+
+            <FLabel text="Departure time (optional)" />
+            <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+              <View style={{ flex: 1 }}>
+                <TimeField value={departureTime} onPress={() => setShowDeparturePicker(true)} />
+              </View>
+              {!!departureTime && (
+                <TouchableOpacity onPress={() => setDepartureTime('')} hitSlop={10}>
+                  <Text style={s.chipText}>Clear</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            <DatePickerSheet
+              visible={showDeparturePicker}
+              mode="time"
+              value={hhmmToDate(departureTime)}
+              onClose={() => setShowDeparturePicker(false)}
+              onChange={(d) => setDepartureTime(dateToHHMM(d))}
+            />
 
             {(() => {
               const pts = [placeInfo.start, ...placeInfo.stops, placeInfo.dest]
                 .map(i => i?.place).filter(p => p && p.lat != null && p.lon != null)
                 .map(p => ({ name: p.name, lat: p.lat, lon: p.lon }));
-              const est = pts.length >= 2 ? estimateTrip({ mode: transportMode, departureTime: departureTime.trim() || null, legs: buildLegs(pts) }) : null;
+              if (pts.length < 2) return null;
+              const legs = buildLegs(pts);
+              const est = sameTransport
+                ? estimateTrip({ mode: transportMode, departureTime: departureTime.trim() || null, legs })
+                : estimateMultiModeTrip({
+                    departureTime: departureTime.trim() || null,
+                    legs: legs.map((leg, i) => ({ ...leg, mode: legModes[`leg${i}`] || transportMode })),
+                  });
               if (!est) return null;
               return (
                 <View style={s.etaBox}>
@@ -627,8 +719,9 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
               )}
             </View>
             <Text style={s.hintText}>
-              Tracking pauses once you reach your final destination and resumes on this date for the way back.
-              Leave empty to be tracked continuously until your end date.
+              The day you start heading back — it must fall within your start and end dates. Tracking pauses
+              when you reach your destination and resumes on this date for the way home. Leave empty to be
+              tracked continuously until your end date.
             </Text>
             <DatePickerSheet
               visible={showReturnPicker}
@@ -682,19 +775,62 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
               placeholder="Where does your trip end? (search a city or place)"
             />
 
+            {/* Per-leg transport — only when "same transport the whole way" is off. Legs are built
+                from the places picked from search, plus a return leg when a return date is set. */}
+            {!sameTransport && (() => {
+              const pts = [placeInfo.start, ...placeInfo.stops, placeInfo.dest]
+                .map(i => i?.place).filter(p => p && p.lat != null && p.lon != null)
+                .map(p => ({ name: p.name }));
+              if (pts.length < 2) {
+                return (
+                  <View style={s.legHintBox}>
+                    <Feather name="info" size={14} color="#52796F" />
+                    <Text style={s.legHintText}>
+                      Pick at least two places from the search suggestions above to choose transport per leg.
+                    </Text>
+                  </View>
+                );
+              }
+              const segs = [];
+              for (let i = 0; i + 1 < pts.length; i++) segs.push({ key: `leg${i}`, from: pts[i].name, to: pts[i + 1].name });
+              if (returnDate) segs.push({ key: 'return', from: pts[pts.length - 1].name, to: pts[0].name, isReturn: true });
+              return (
+                <>
+                  <FLabel text="Transport for each leg" />
+                  {segs.map(seg => (
+                    <View key={seg.key} style={s.legCard}>
+                      <Text style={s.legTitle} numberOfLines={2}>
+                        {seg.isReturn ? 'Return · ' : ''}{seg.from} → {seg.to}
+                      </Text>
+                      <ModePicker value={legModes[seg.key] || transportMode} onChange={(m) => setLegMode(seg.key, m)} />
+                    </View>
+                  ))}
+                </>
+              );
+            })()}
+
             <FLabel text="Travel Companions" />
-            <Text style={s.subDesc}>People travelling with you</Text>
+            <Text style={s.subDesc}>You're added automatically as Person 1. Add anyone else coming with you.</Text>
+            {/* Person 1 is always you (from your details above). */}
+            <View style={s.groupCard}>
+              <View style={s.groupCardHeader}>
+                <View style={s.groupCardTitleRow}>
+                  <Feather name="user" size={14} color="#1B4332" />
+                  <Text style={s.groupCardTitle}>Person 1 · You</Text>
+                </View>
+              </View>
+              <Text style={s.selfName}>{fullName.trim() || 'Your name (from your details)'}</Text>
+              <Text style={s.selfPhone}>{mobile.trim() || 'Your mobile (from your details)'}</Text>
+            </View>
             {companions.map((c, i) => (
               <View key={i} style={s.groupCard}>
                 <View style={s.groupCardHeader}>
-                  <Text style={s.groupCardTitle}>Person {i + 1}</Text>
-                  {companions.length > 1 && (
-                    <TouchableOpacity style={s.removeInlineBtn}
-                      onPress={() => setCompanions(companions.filter((_, j) => j !== i))}>
-                      <Feather name="trash-2" size={13} color="#DC2626" />
-                      <Text style={s.removeInlineBtnText}>Remove</Text>
-                    </TouchableOpacity>
-                  )}
+                  <Text style={s.groupCardTitle}>Person {i + 2}</Text>
+                  <TouchableOpacity style={s.removeInlineBtn}
+                    onPress={() => setCompanions(companions.filter((_, j) => j !== i))}>
+                    <Feather name="trash-2" size={13} color="#DC2626" />
+                    <Text style={s.removeInlineBtnText}>Remove</Text>
+                  </TouchableOpacity>
                 </View>
                 <FInput value={c.name} onChange={t => { const n = [...companions]; n[i].name = t; setCompanions(n); }} placeholder="Full name" />
                 <FInput value={c.phone} onChange={t => { const n = [...companions]; n[i].phone = t; setCompanions(n); }} placeholder="Phone number" keyboard="phone-pad" />
@@ -827,6 +963,7 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -855,19 +992,20 @@ function DateField({ value, onPress }) {
     </TouchableOpacity>
   );
 }
-// Android's native date dialog dismisses itself on selection; iOS's inline
-// picker doesn't, so it needs an explicit sheet with a Done button -- this
-// wraps both behind one consistent onChange(date) callback either way.
-function DatePickerSheet({ visible, value, minimumDate, onChange, onClose }) {
+// Android's native date/time dialog dismisses itself on selection; iOS's inline/spinner
+// picker doesn't, so it needs an explicit sheet with a Done button -- this wraps both behind
+// one consistent onChange(date) callback either way. `mode` is 'date' (default) or 'time'.
+function DatePickerSheet({ visible, value, minimumDate, onChange, onClose, mode = 'date' }) {
   if (!visible) return null;
 
   if (Platform.OS === 'android') {
     return (
       <DateTimePicker
         value={value}
-        mode="date"
+        mode={mode}
         display="default"
-        minimumDate={minimumDate}
+        is24Hour={false}
+        minimumDate={mode === 'date' ? minimumDate : undefined}
         onChange={(event, selected) => {
           onClose();
           if (event.type === 'set' && selected) onChange(selected);
@@ -882,9 +1020,9 @@ function DatePickerSheet({ visible, value, minimumDate, onChange, onClose }) {
         <View style={s.pickerSheet}>
           <DateTimePicker
             value={value}
-            mode="date"
-            display="inline"
-            minimumDate={minimumDate}
+            mode={mode}
+            display={mode === 'time' ? 'spinner' : 'inline'}
+            minimumDate={mode === 'date' ? minimumDate : undefined}
             onChange={(event, selected) => { if (selected) onChange(selected); }}
           />
           <TouchableOpacity style={s.pickerDoneBtn} onPress={onClose} activeOpacity={0.9}>
@@ -893,6 +1031,29 @@ function DatePickerSheet({ visible, value, minimumDate, onChange, onClose }) {
         </View>
       </View>
     </Modal>
+  );
+}
+// Clock-style field for the optional departure time (#1 -- no more free-text HH:MM).
+function TimeField({ value, onPress }) {
+  return (
+    <TouchableOpacity style={s.dateBtn} onPress={onPress} activeOpacity={0.8}>
+      <Feather name="clock" size={15} color={value ? '#1B4332' : '#6F8378'} />
+      <Text style={[s.dateBtnText, value && { color: '#0F2118', fontWeight: '600' }]}>
+        {toDisplayTime(value)}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+// Compact transport picker used per leg when transport is not the same the whole way.
+function ModePicker({ value, onChange }) {
+  return (
+    <View style={s.legChipRow}>
+      {MODE_KEYS.map(k => (
+        <TouchableOpacity key={k} style={[s.legChip, value === k && s.chipActive]} onPress={() => onChange(k)} activeOpacity={0.8}>
+          <Text style={[s.legChipText, value === k && s.chipTextActive]}>{MODES[k].label}</Text>
+        </TouchableOpacity>
+      ))}
+    </View>
   );
 }
 function NextBtn({ onPress, disabled }) {
@@ -920,7 +1081,7 @@ function AddRowBtn({ label, onPress }) {
 const s = StyleSheet.create({
   topBar: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingTop: Platform.OS === 'ios' ? 56 : 36, paddingBottom: 14,
+    paddingHorizontal: 20, paddingTop: TOP_INSET, paddingBottom: 14,
   },
   backBtn: {
     width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff',
@@ -1013,6 +1174,19 @@ const s = StyleSheet.create({
   },
   checkboxChecked: { backgroundColor: '#DC2626' },
   overrideText: { fontSize: 12, color: '#DC2626', fontWeight: '600', flex: 1 },
+
+  sameRow: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: '#F8FBF8', borderWidth: 1, borderColor: '#DAE6DD', borderRadius: 12, padding: 14, marginBottom: 14, marginTop: 4 },
+  sameLabel: { fontSize: 14, fontWeight: '700', color: '#0F2118' },
+  sameHint: { fontSize: 12, color: '#6F8378', marginTop: 2 },
+  legHintBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#F2F8F4', borderWidth: 1, borderColor: '#CFE3D6', borderRadius: 12, padding: 12, marginBottom: 14 },
+  legHintText: { flex: 1, fontSize: 12.5, color: '#3D5446', lineHeight: 18 },
+  legCard: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#DAE6DD', borderRadius: 12, padding: 12, marginBottom: 10 },
+  legTitle: { fontSize: 13, fontWeight: '700', color: '#0F2118', marginBottom: 10 },
+  legChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  legChip: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1.5, borderColor: '#DAE6DD', backgroundColor: '#F8FBF8' },
+  legChipText: { fontSize: 12.5, fontWeight: '600', color: '#5B7266' },
+  selfName: { fontSize: 15, fontWeight: '700', color: '#0F2118' },
+  selfPhone: { fontSize: 13, color: '#52796F', marginTop: 3 },
 
   etaBox: { backgroundColor: '#F2F8F4', borderWidth: 1, borderColor: '#CFE3D6', borderRadius: 12, padding: 12, marginTop: 10 },
   etaTitle: { fontSize: 14, color: '#0F3D2A', fontWeight: '700', marginBottom: 2 },

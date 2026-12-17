@@ -12,6 +12,22 @@ const SEV = {
   info:    { bg: '#EFF6FF', border: '#BFDBFE', fg: '#1E40AF', icon: 'info', label: 'Note' },
 };
 
+// Sources to hide from the place-risk check (see RiskCard). NDMA SACHET is unreliable/unreachable
+// often enough that it only produced noise; the user asked to drop it.
+const SUPPRESSED_SOURCE = /sachet|ndma/i;
+
+// True for low-severity "a protected area is N km away / nearby" notes, which are not a hazard and
+// should not be shown. A genuine restriction AT the place keeps its warning/danger severity and is
+// not matched here, so it still shows.
+function isNearbyProtectedAreaNote(w) {
+  if (!w) return false;
+  const text = `${w.title ?? ''} ${w.detail ?? ''}`;
+  const aboutProtected = /protected area|wildlife|sanctuary|national park|reserve forest|eco[\s-]?sensitive|tiger reserve/i.test(text);
+  const isProximity = /\bnearby\b|\bkm\b|\bkilomet|within\b/i.test(text);
+  const lowSeverity = w.severity === 'info' || w.severity === 'caution';
+  return aboutProtected && isProximity && lowSeverity;
+}
+
 /**
  * Place input with Google-Maps-style suggestions, plus a safety check for the chosen place.
  *   value / onChangeText : the text shown (and later saved into travel_cards.places)
@@ -219,7 +235,14 @@ function RiskCard({ info, onRetry }) {
     );
   }
 
-  const { warnings = [], checked = [] } = info.risk;
+  // #5: NDMA SACHET is frequently unreachable and was turning an otherwise clean result into a
+  // "5 of 6 sources ... incomplete" warning. Drop it from the source list entirely so the remaining
+  // sources stand on their own (e.g. "5 of 5 checked").
+  const checked = (info.risk.checked || []).filter((c) => !SUPPRESSED_SOURCE.test(`${c.source ?? ''} ${c.label ?? ''}`));
+  // #6: "N protected areas nearby, one ~4.6 km away" is a proximity note, not a hazard. A national
+  // park a few km off the route is not dangerous. Keep protected-area items only when they are a real
+  // restriction at the place itself (warning/danger); drop the low-severity "nearby" notes.
+  const warnings = (info.risk.warnings || []).filter((w) => !isNearbyProtectedAreaNote(w));
   const failed = checked.filter((c) => !c.ok);
   const okSources = checked.filter((c) => c.ok);
   const partial = failed.length > 0;

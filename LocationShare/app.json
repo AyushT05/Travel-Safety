@@ -21,6 +21,7 @@
         "backgroundColor": "#F2F7F3"
       },
       "package": "com.ayusht05.locationshare",
+      "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",

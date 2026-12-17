@@ -40,7 +40,10 @@ export default function VoiceSosControl({ user, card }) {
     ctl.current?.stop('triggered');
     logDeviceEvent('voice_sos_triggered', { userId: user.id, travelCardId: card.id });
     try {
-      await triggerSos({ user, travelCardId: card.id, trigger: 'voice' });
+      await triggerSos({
+        user, travelCardId: card.id, trigger: 'voice',
+        contacts: card.emergency_contacts || [], travellerName: card.full_name || null,
+      });
       Alert.alert('SOS sent', 'Your voice SOS was sent with your location. Help has been alerted.');
     } catch (e) {
       Alert.alert('SOS could not be saved', `${e?.message ?? e}. Call 112 now.`);

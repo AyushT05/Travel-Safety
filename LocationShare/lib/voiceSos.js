@@ -31,6 +31,10 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
   let armed = false, paused = false, triggered = false;
   let listeners = [], restartTimer = null, deadlineTimer = null, batteryTimer = null, appSub = null;
   let errors = 0, quietSessions = 0, heardSomething = false, deadline = 0;
+  // Some devices report on-device recognition as supported but then fail to start it. After a couple
+  // of failures we stop asking for on-device and let the OS use its network recogniser instead, so a
+  // missing on-device model does not silently keep voice SOS from ever listening.
+  let onDeviceOk = true;
 
   const status = (s, extra = {}) => { try { onStatus?.({ state: s, remainingMs: Math.max(0, deadline - Date.now()), ...extra }); } catch { /* UI bug must not stop listening */ } };
   const clear = () => { clearTimeout(restartTimer); restartTimer = null; };
@@ -55,6 +59,7 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
         const code = e?.error;
         if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return;   // normal: 'end' follows
         errors += 1;
+        if (onDeviceOk && errors >= 2) onDeviceOk = false;   // fall back to the network recogniser
         if (errors >= MAX_ERRORS) { stop('error', { message: e?.message || code }); return; }
         schedule(Math.min(30000, 1000 * 2 ** errors));
       }),
@@ -66,7 +71,7 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
   async function startSession() {
     if (!armed || paused || triggered) return;
     try {
-      const onDevice = !!M.supportsOnDeviceRecognition?.();
+      const onDevice = onDeviceOk && !!M.supportsOnDeviceRecognition?.();
       M.start({
         lang: 'en-IN', interimResults: true, continuous: true, maxAlternatives: 3,
         requiresOnDeviceRecognition: onDevice, contextualStrings: [keyword],
@@ -103,7 +108,7 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
     if (!M) { status('unsupported'); return false; }
     const perm = await M.requestPermissionsAsync();
     if (!perm?.granted) { status('denied'); return false; }
-    armed = true; paused = false; triggered = false; errors = 0; quietSessions = 0;
+    armed = true; paused = false; triggered = false; errors = 0; quietSessions = 0; onDeviceOk = true;
     detector.reset();
     deadline = Date.now() + durationMin * 60000;
     attach();
