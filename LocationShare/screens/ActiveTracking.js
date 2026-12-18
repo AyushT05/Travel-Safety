@@ -25,6 +25,7 @@ import { classifyFreshness } from '../lib/locationQuality';
 import VoiceSosControl from '../components/VoiceSosControl';
 import FallDetectionControl from '../components/FallDetectionControl';
 import OfflineHelp from '../components/OfflineHelp';
+import CoverageAheadBanner from '../components/CoverageAheadBanner';
 import { logDeviceEvent } from '../lib/deviceEvents';
 import { getDeviceStatus } from '../lib/deviceStatus';
 
@@ -263,6 +264,7 @@ export default function ActiveTracking({ user, card, onStop }) {
         <VoiceSosControl user={user} card={card} />
         <FallDetectionControl user={user} card={card} isSharing={isSharing}
           speedMps={locationData?.speed} speedAt={locationData?.observedAt ?? locationData?.timestamp} />
+        <CoverageAheadBanner card={card} locationData={locationData} isSharing={isSharing} />
         <OfflineHelp user={user} card={card} locationData={locationData} />
       </View>
 

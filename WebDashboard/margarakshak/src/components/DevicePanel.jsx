@@ -3,6 +3,7 @@ import DeviceStatusIcons from "./DeviceStatusIcons";
 import { cardForDevice } from "../utils/helpers";
 import SafetyBadge from "./SafetyBadge";
 import TripInsightCard from "./TripInsightCard";
+import SilenceCard from "./SilenceCard";
 
 const RISK_LEVELS = [
   { max: 0.05, label: "Critical", color: "#dc2626" },
@@ -50,6 +51,7 @@ export default function DevicePanel({
   onOpenNearby,
   safetyAssessment,
   insight,
+  silence,
   onOpenSafety,
   onToggleLayers,
   mapLayersOpen,
@@ -155,6 +157,7 @@ export default function DevicePanel({
         </div>
       </div>
       <TripInsightCard insight={insight} />
+      <SilenceCard silence={silence} />
     </div>
     </>
   );

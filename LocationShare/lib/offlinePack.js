@@ -40,10 +40,10 @@ export async function loadPack() {
 }
 
 // Refresh from the server only when useful (none yet, older than 12 h, or moved 5+ km). Silent when offline.
-export async function refreshPackIfNeeded(lat, lon) {
+export async function refreshPackIfNeeded(lat, lon, force = false) {
   if (lat == null || lon == null) return null;
   const cur = await loadPack();
-  const stale = !cur || Date.now() - cur.savedAt > MAX_AGE_MS || haversineKm(cur.lat, cur.lon, lat, lon) > MOVE_KM;
+  const stale = force || !cur || Date.now() - cur.savedAt > MAX_AGE_MS || haversineKm(cur.lat, cur.lon, lat, lon) > MOVE_KM;
   if (!stale) return cur;
   const net = await NetInfo.fetch().catch(() => null);
   if (!net || net.isConnected === false || net.isInternetReachable === false) return cur;

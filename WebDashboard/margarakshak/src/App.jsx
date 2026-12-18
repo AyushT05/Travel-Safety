@@ -16,6 +16,8 @@ import useActivityState, { pickActivity } from "./hooks/useActivityState";
 import useAlerts from "./hooks/useAlerts";
 import useIncidents from "./hooks/useIncidents";
 import useTripInsights from "./hooks/useTripInsights";
+import useSilence from "./hooks/useSilence";
+import CorridorBanner from "./components/CorridorBanner";
 import useSafetyAssessments, { pickAssessment } from "./hooks/useSafetyAssessments";
 import SafetyPanel from "./components/SafetyPanel";
 import RiskLayerPanel from "./components/RiskLayerPanel";
@@ -48,6 +50,7 @@ export default function App() {
   const { assessments: rawSafetyAssessments } = useSafetyAssessments();
   const { incidents, urgentCount, act: actOnIncident } = useIncidents();
   const { insights: tripInsights } = useTripInsights();
+  const { silences, outages } = useSilence();
   const [showIncidents, setShowIncidents] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
   const agent = useAgent(auth?.role === "admin");
@@ -241,10 +244,14 @@ export default function App() {
             riskZones={risk.zones}
             alertHeat={alertHeat.points}
             riskOptions={riskOptions}
+            silences={silences}
+            outages={outages}
             setMapActions={
               setMapActions
             }
           />
+
+          <CorridorBanner outages={outages} />
 
           <RiskLayerPanel options={riskOptions} setOptions={setRiskOptions} stats={riskStats} open={showMapLayers} onOpenChange={setShowMapLayers} />
 
@@ -260,6 +267,7 @@ export default function App() {
             onOpenNearby={setNearbyTarget}
             safetyAssessment={safetyAssessments[selected]}
             insight={tripInsights[selected]}
+            silence={silences[selected]}
             onOpenSafety={() => setSafetyOpen(true)}
             onToggleLayers={() => setShowMapLayers((open) => !open)}
             mapLayersOpen={showMapLayers}

@@ -11,6 +11,7 @@ import useRiskLayers from "../hooks/useRiskLayers";
 import useDeviationPaths from "../hooks/useDeviationPaths";
 import { nearestOnPolyline, formatDistance, cleanAlertMessage } from "../utils/routeGap";
 import { tripPhase } from "../utils/tripPhase";
+import { areaBounds, CAUSE } from "../utils/silence";
 
 function makeGoogleDestinationPin() {
   return L.divIcon({
@@ -108,6 +109,8 @@ export default function MapView({
   riskZones = [],
   alertHeat = [],
   riskOptions = null,
+  silences = {},
+  outages = [],
 }) {
   const mapRef = useRef(null);
 
@@ -483,6 +486,34 @@ export default function MapView({
     }
   }, [devices, travelCards, alerts, follow, safetyAssessments, selected]);
 
+
+  // Silence Forensics: where a silent traveller could be (50% / 90% areas + "look here first" points), and corridor
+  // outages (several trips dark together). Redrawn whenever the data changes; a handful of shapes at most.
+  useEffect(() => {
+    const map = leafletMap.current;
+    if (!map) return undefined;
+    const group = L.layerGroup().addTo(map);
+    Object.entries(silences || {}).forEach(([cardId, sil]) => {
+      const r = sil.region;
+      if (!r?.features) return;
+      const strong = cardId === selected;
+      [...r.features].sort((a, b) => b.properties.level - a.properties.level).forEach((f) => {
+        const inner = f.properties.level <= 0.5;
+        L.geoJSON(f, { style: { color: "#d97706", weight: inner ? 2 : 1, fillColor: "#f59e0b", fillOpacity: (inner ? 0.30 : 0.12) * (strong ? 1 : 0.6), dashArray: inner ? null : "4 4" } })
+          .bindTooltip(`${Math.round(f.properties.level * 100)}% likely area, about ${f.properties.area_km2} km² (${CAUSE[sil.features?.top] || "silent traveller"})`, { sticky: true })
+          .addTo(group);
+      });
+      (r.look_first || []).forEach((p, i) => {
+        L.circleMarker([p.lat, p.lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#b45309", fillOpacity: 1 })
+          .bindTooltip(`Look here first #${i + 1}`, { permanent: strong, direction: "top" }).addTo(group);
+      });
+    });
+    (outages || []).forEach((o) => {
+      L.rectangle(areaBounds(o.area), { color: "#7c3aed", weight: 2, dashArray: "6 4", fillColor: "#8b5cf6", fillOpacity: 0.08 })
+        .bindTooltip(`${o.card_ids.length} trips offline together: probable network outage`, { sticky: true }).addTo(group);
+    });
+    return () => { group.remove(); };
+  }, [silences, outages, selected, mapInstance]);
 
   // Route deviation = the red path the traveller actually followed while off route (from stored fixes).
   useEffect(() => {
