@@ -19,7 +19,7 @@ function sosPayload({ user, travelCardId, observedAt, fix, trigger = null, conta
     location_accuracy: fix?.accuracy ?? null,
     location_observed_at: fix ? new Date(fix.observedAt).toISOString() : null,
     location_source: fix?.source ?? null, // 'live' | 'last_known' | null
-    trigger,                               // null (button) | 'voice'
+    trigger,                               // null (button) | 'voice' | 'fall'
     // For the offline SMS fallback only. Stays on this phone's outbox; the server `alerts` row is
     // built from explicit columns in lib/sync.js, so these are never uploaded.
     sms_recipients: (contacts || []).map((c) => (typeof c === 'string' ? c : c?.phone)).filter(Boolean),
@@ -90,6 +90,13 @@ export function describeSos(row) {
       }
       if (row.sms_status === 'composer_sent') {
         return { tone: 'warn', title: 'SMS handed to your messaging app', body: 'Make sure it was actually sent to your emergency contacts. Delivery is not confirmed. If you can, also call 112.', action: null };
+      }
+      if (row.sms_status === 'partial') {
+        return { tone: 'warn', title: 'SOS texted to some contacts', body: 'At least one contact was texted. Others could not be reached. The internet route is still retrying. If you can, also call 112.', action: null };
+      }
+      if (typeof row.sms_status === 'string' && row.sms_status.startsWith('failed_')) {
+        const why = { no_service: 'there is no cell signal', radio_off: 'airplane mode is on', generic_failure: 'the SMS was refused (check SIM balance)', timeout: 'the network did not answer', no_permission: 'SMS permission is off' }[row.sms_status.slice(7)] || 'the SMS could not be sent';
+        return { tone: 'bad', title: 'SOS text NOT sent', body: `Not delivered: ${why}. It keeps retrying. Move to higher ground or open sky, turn airplane mode off, or call 112.`, action: 'sms_composer' };
       }
       if (row.sms_status === 'needs_user') {
         return { tone: 'bad', title: 'NOT delivered yet: send by SMS', body: 'No internet. Tap the button to text your SOS and position to your emergency contacts. If you can, also call 112.', action: 'sms_composer' };

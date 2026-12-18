@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import KeyboardAwareScroll from '../components/KeyboardAwareScroll';
 import { View, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, Animated, Image } from 'react-native';
 import { Text, TextInput, DISPLAY } from '../components/Text';
 import { StatusBar } from 'expo-status-bar';
@@ -101,16 +102,9 @@ export default function AuthScreen() {
   function switchTab(t) { setTab(t); setError(''); setMessage(''); }
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: '#F2F7F3' }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View style={{ flex: 1, backgroundColor: '#F2F7F3' }}>
       <StatusBar style="dark" />
-      <ScrollView
-        contentContainerStyle={s.root}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
+      <KeyboardAwareScroll contentContainerStyle={s.root}>
         {/* Brand */}
         <View style={s.glow} pointerEvents="none" />
         <Animated.View style={[s.brand, rise(brandIn, 10)]}>
@@ -211,8 +205,8 @@ export default function AuthScreen() {
         </Animated.View>
 
         <Text style={s.footNote}>By continuing you agree to our Terms & Privacy Policy</Text>
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAwareScroll>
+    </View>
   );
 }
 

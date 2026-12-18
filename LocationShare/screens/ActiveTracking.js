@@ -23,6 +23,8 @@ import { MODES, formatDuration } from '../lib/tripEstimate';
 import { TOP_INSET } from '../lib/ui';
 import { classifyFreshness } from '../lib/locationQuality';
 import VoiceSosControl from '../components/VoiceSosControl';
+import FallDetectionControl from '../components/FallDetectionControl';
+import OfflineHelp from '../components/OfflineHelp';
 import { logDeviceEvent } from '../lib/deviceEvents';
 import { getDeviceStatus } from '../lib/deviceStatus';
 
@@ -259,6 +261,9 @@ export default function ActiveTracking({ user, card, onStop }) {
         <PanicButton user={user} travelCardId={card.id}
           contacts={card.emergency_contacts || []} travellerName={card.full_name} />
         <VoiceSosControl user={user} card={card} />
+        <FallDetectionControl user={user} card={card} isSharing={isSharing}
+          speedMps={locationData?.speed} speedAt={locationData?.observedAt ?? locationData?.timestamp} />
+        <OfflineHelp user={user} card={card} locationData={locationData} />
       </View>
 
       <View style={{ paddingHorizontal: 20, marginBottom: 4 }}>

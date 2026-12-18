@@ -4,7 +4,7 @@ import { Text } from './Text';
 import { Ionicons } from '@expo/vector-icons';
 import { triggerSos, getSos, latestOpenSos, describeSos } from '../lib/sosService';
 import { subscribe, setSmsStatusAndNotify } from '../lib/sync';
-import { openSmsComposer } from '../lib/smsFallback';
+import { openSmsComposer, recipientsFromPayload, hasSilentSms } from '../lib/smsFallback';
 
 const TONES = {
   ok:   { bg: '#F0FDF4', border: '#BBF7D0', fg: '#166534' },
@@ -54,9 +54,9 @@ export default function PanicButton({ user, travelCardId = null, contacts = [], 
     setBusy(false);
   }
 
-  async function sendBySms() {
+  async function sendBySms(index = 0) {
     try {
-      const status = await openSmsComposer(row.event_id, JSON.parse(row.payload));
+      const status = await openSmsComposer(row.event_id, JSON.parse(row.payload), index);
       if (status === 'composer_sent') await setSmsStatusAndNotify(row.event_id, 'composer_sent');
       else if (status === 'unavailable') {
         Alert.alert('Cannot send SMS', 'No emergency contact number is available on this phone, or this device cannot send SMS. Call 112 now.');
@@ -67,6 +67,8 @@ export default function PanicButton({ user, travelCardId = null, contacts = [], 
   }
 
   const info = describeSos(row);
+  let recips = [];
+  try { recips = row ? recipientsFromPayload(JSON.parse(row.payload)) : []; } catch { recips = []; }
   const tone = info ? TONES[info.tone] : null;
 
   return (
@@ -87,9 +89,18 @@ export default function PanicButton({ user, travelCardId = null, contacts = [], 
           <Text style={[s.cardTitle, { color: tone.fg }]}>{info.title}</Text>
           <Text style={[s.cardBody, { color: tone.fg }]}>{info.body}</Text>
           {info.action === 'sms_composer' && (
-            <TouchableOpacity style={s.smsBtn} onPress={sendBySms} activeOpacity={0.85}>
-              <Text style={s.smsBtnText}>Send SOS by SMS</Text>
-            </TouchableOpacity>
+            recips.length === 0
+              ? (
+                <TouchableOpacity style={s.smsBtn} onPress={() => sendBySms(0)} activeOpacity={0.85}>
+                  <Text style={s.smsBtnText}>Send SOS by SMS</Text>
+                </TouchableOpacity>
+              )
+              : recips.slice(0, 3).map((n, i) => (
+                // One message per contact: a single composer message to several people often becomes a group MMS, which needs mobile data.
+                <TouchableOpacity key={n} style={s.smsBtn} onPress={() => sendBySms(i)} activeOpacity={0.85}>
+                  <Text style={s.smsBtnText}>{`Text contact ${i + 1} (…${n.slice(-4)}) and tap Send`}</Text>
+                </TouchableOpacity>
+              ))
           )}
           {row?.status === 'acknowledged' && (
             <TouchableOpacity onPress={() => { setRow(null); setEventId(null); }}>

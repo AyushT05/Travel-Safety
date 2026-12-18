@@ -7,7 +7,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { AppState } from 'react-native';
 import { supabase } from './supabase';
 import {
-  getDb, recoverStuck, dueSos, sosAwaitingAck, dueLocations,
+  getDb, recoverStuck, dueSos, sosAwaitingAck, dueLocations, dueDeviceEvents,
   deleteEvents, setStatus, bumpLocationFailure, pendingCounts, getSos, setSmsStatus,
 } from './localDb';
 import { sendSosSms } from './smsFallback';
@@ -39,7 +39,9 @@ const jitter = (ms) => ms * (0.75 + Math.random() * 0.5);
 
 export function buildSosMessage(p) {
   const delayedS = Math.round((Date.now() - Date.parse(p.observed_at)) / 1000);
-  const parts = [p.trigger === 'voice' ? 'Voice-keyword SOS (the traveller recited their secret phrase twice)' : 'Panic button triggered from mobile app'];
+  const parts = [p.trigger === 'voice' ? 'Voice-keyword SOS (the traveller recited their secret phrase twice)'
+    : p.trigger === 'fall' ? 'Automatic SOS: the phone detected a fall and the traveller did not cancel it'
+    : 'Panic button triggered from mobile app'];
   if (p.lat == null) {
     parts.push('No location fix available at trigger time');
   } else {
@@ -63,9 +65,17 @@ function withTimeout(thenable, ms) {
 
 // Text the SOS to the gateway phone, once per SOS. The server dedupes by event_id, so it is
 // harmless if the internet attempt also succeeds.
+const SMS_RETRY_MS = 30000;
+const lastSmsTry = new Map();
+const SMS_FINAL = new Set(['sent', 'composer_sent', 'unavailable', 'needs_user']);
 async function trySmsFallback(eventId, payload) {
   const fresh = await getSos(eventId);
-  if (!fresh || fresh.sms_status || fresh.status === 'delivered' || fresh.status === 'acknowledged') return;
+  if (!fresh || fresh.status === 'delivered' || fresh.status === 'acknowledged') return;
+  // 'sent' / composer / unavailable are final. A failed attempt (no signal, airplane mode...) is retried every 30 s
+  // while the internet route is still failing, because signal may come back.
+  if (fresh.sms_status && (SMS_FINAL.has(fresh.sms_status) || fresh.sms_status === 'partial')) return;
+  if (Date.now() - (lastSmsTry.get(eventId) || 0) < SMS_RETRY_MS) return;
+  lastSmsTry.set(eventId, Date.now());
   await setSmsStatus(eventId, await sendSosSms(eventId, payload));
   emit();
 }
@@ -85,22 +95,23 @@ async function deliverSos(row) {
   await setStatus(row.event_id, 'sending');
   emit();
   try {
-    const { error } = await withTimeout(supabase.from('alerts').upsert(
-      {
-        event_id: row.event_id,
-        user_id: p.user_id,
-        travel_card_id: p.travel_card_id ?? null,
-        type: 'panic',
-        severity: 'critical',
-        lat: p.lat,
-        lon: p.lon,
-        location_accuracy: p.location_accuracy ?? null,
-        location_observed_at: p.location_observed_at ?? null,
-        observed_at: p.observed_at,
-        message: buildSosMessage(p),
-      },
-      { onConflict: 'event_id', ignoreDuplicates: true }
-    ), SOS_REQUEST_TIMEOUT_MS);
+    const row0 = {
+      event_id: row.event_id,
+      user_id: p.user_id,
+      travel_card_id: p.travel_card_id ?? null,
+      type: 'panic',
+      severity: 'critical',
+      lat: p.lat,
+      lon: p.lon,
+      location_accuracy: p.location_accuracy ?? null,
+      location_observed_at: p.location_observed_at ?? null,
+      observed_at: p.observed_at,
+      message: buildSosMessage(p),
+    };
+    const upsertAlert = (r) => withTimeout(supabase.from('alerts').upsert(r, { onConflict: 'event_id', ignoreDuplicates: true }), SOS_REQUEST_TIMEOUT_MS);
+    let { error } = await upsertAlert({ ...row0, source: p.trigger === 'voice' ? 'voice' : p.trigger === 'fall' ? 'fall' : 'app' });
+    // An SOS must never fail because of a label: if the database has not had the newest migration (source check), retry without it.
+    if (error && /source/i.test(error.message || '')) ({ error } = await upsertAlert(row0));
     if (error) throw error;
 
     // Do not trust the write blindly: read it back. "Delivered" means the row is really there.
@@ -154,6 +165,23 @@ async function flushIndividually(rows) {
     return { rejected, failed: true };
   }
   return { rejected, failed: false };
+}
+
+// Breadcrumb events: at-least-once, idempotent through device_events.event_id when that column exists.
+async function flushDeviceEvents() {
+  const rows = await dueDeviceEvents();
+  const done = [];
+  for (const r of rows) {
+    let p; try { p = JSON.parse(r.payload); } catch { done.push(r.event_id); continue; }
+    const base = { user_id: p.user_id, travel_card_id: p.travel_card_id ?? null, kind: p.kind, data: p.data || {}, at: p.at };
+    let { error } = await supabase.from('device_events').upsert({ ...base, event_id: r.event_id }, { onConflict: 'event_id', ignoreDuplicates: true });
+    if (error && /event_id|on conflict/i.test(error.message || '')) ({ error } = await supabase.from('device_events').insert(base));
+    if (!error) { done.push(r.event_id); continue; }
+    // 23514 = kind not allowed by an older schema, 23503 = card gone: retrying can never succeed, drop it
+    if (error.code === '23514' || error.code === '23503') { done.push(r.event_id); continue; }
+    break; // offline or a transient error: keep the rest queued, try again on the next tick
+  }
+  await deleteEvents(done);
 }
 
 async function flushLocations(force) {
@@ -217,6 +245,7 @@ export async function flush({ force = false } = {}) {
       rerun = false;
       for (const row of await dueSos()) await deliverSos(row);
       await checkAcknowledgements();
+      await flushDeviceEvents().catch(() => {});
       await flushLocations(force);
     } while (rerun);
   } catch (e) {

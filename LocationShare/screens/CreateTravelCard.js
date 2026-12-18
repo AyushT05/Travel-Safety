@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import PlaceField from '../components/PlaceField';
 import { summarizeRisk, worstSeverity, SEVERITY_ORDER } from '../lib/placeRisk';
+import KeyboardAwareScroll from '../components/KeyboardAwareScroll';
 import { View, TouchableOpacity, ScrollView, StyleSheet, ActivityIndicator, Platform, Alert, Modal, Switch, KeyboardAvoidingView } from 'react-native';
 import { Text, TextInput } from '../components/Text';
 import { StatusBar } from 'expo-status-bar';
@@ -359,17 +360,7 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
         </View>
       )}
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-      >
-      <ScrollView
-        contentContainerStyle={{ padding: 24, paddingBottom: 140 }}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
-        showsVerticalScrollIndicator={false}
-      >
+      <KeyboardAwareScroll contentContainerStyle={{ padding: 24, paddingBottom: 140 }}>
         {/* STEP 0 -- Disclaimer */}
         {step === 0 && (
           <View>
@@ -962,8 +953,7 @@ export default function CreateTravelCard({ user, onDone, onBack }) {
             </TouchableOpacity>
           </View>
         )}
-      </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScroll>
     </View>
   );
 }

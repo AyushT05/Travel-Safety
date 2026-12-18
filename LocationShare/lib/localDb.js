@@ -14,7 +14,7 @@ export function getDb() {
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS outbox (
           event_id      TEXT PRIMARY KEY,
-          kind          TEXT NOT NULL,              -- 'location' | 'sos'
+          kind          TEXT NOT NULL,              -- 'location' | 'sos' | 'device_event'
           payload       TEXT NOT NULL,              -- JSON, exactly what is sent to the server
           status        TEXT NOT NULL,              -- queued | sending | delivered | acknowledged
           attempts      INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +100,15 @@ export async function dueLocations(limit = 100) {
   const db = await getDb();
   return db.getAllAsync(
     `SELECT * FROM outbox WHERE kind = 'location' AND status = 'queued' ORDER BY created_at DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+// Breadcrumbs (fall_detected, app_started, tracking_stopped...) written while offline, delivered in order when back online.
+export async function dueDeviceEvents(limit = 50) {
+  const db = await getDb();
+  return db.getAllAsync(
+    `SELECT * FROM outbox WHERE kind = 'device_event' AND status = 'queued' ORDER BY created_at ASC LIMIT ?`,
     [limit]
   );
 }

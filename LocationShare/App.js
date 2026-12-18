@@ -8,6 +8,8 @@ import CreateTravelCard from './screens/CreateTravelCard';
 import ActiveTracking from './screens/ActiveTracking';
 import { stopAllTracking } from './lib/trackingControl';
 import { startSync, onTrackingRejected } from './lib/sync';
+import { logDeviceEvent } from './lib/deviceEvents';
+import { ensureSmsPermission } from './lib/smsFallback';
 import { completeOAuthFromUrl, isAuthCallbackUrl } from './lib/oauth';
 import { subscribeSession, getSession, resetSession } from './lib/trackingSession';
 import GeofenceBanner from './components/GeofenceBanner';
@@ -69,6 +71,12 @@ export default function App() {
     let stop;
     let cancelled = false;
     startSync().then((fn) => { if (cancelled) fn(); else stop = fn; }).catch((e) => console.warn('sync start failed', e));
+    // breadcrumb for Silence Forensics: a process start inside a silent gap means the OS or the user killed the app
+    let make = {};
+    try { const D = require('expo-device'); make = { manufacturer: D.manufacturer ?? null, model: D.modelName ?? null }; } catch { /* optional: npx expo install expo-device */ }
+    logDeviceEvent('app_started', { userId: user.id, data: make });
+    // ask for SMS permission now (calmly), never in the middle of an emergency
+    ensureSmsPermission().catch(() => {});
     return () => { cancelled = true; if (stop) stop(); };
   }, [user?.id]);
 

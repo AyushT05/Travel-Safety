@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { View, TouchableOpacity, StyleSheet, Modal, Vibration, Alert } from 'react-native';
 import { Text } from './Text';
 import { Feather } from '@expo/vector-icons';
-import { createVoiceSos, isVoiceSosSupported } from '../lib/voiceSos';
+import { createVoiceSos, isVoiceSosSupported, voiceSosPreflight, downloadOfflineSpeechPack } from '../lib/voiceSos';
 import { getVoiceKeyword } from '../lib/voiceSecret';
 import { triggerSos } from '../lib/sosService';
 import { logDeviceEvent } from '../lib/deviceEvents';
@@ -44,7 +44,9 @@ export default function VoiceSosControl({ user, card }) {
         user, travelCardId: card.id, trigger: 'voice',
         contacts: card.emergency_contacts || [], travellerName: card.full_name || null,
       });
-      Alert.alert('SOS sent', 'Your voice SOS was sent with your location. Help has been alerted.');
+      // Honest wording: at this point the SOS is saved on the phone and being delivered. The status card under the red
+      // SOS button shows when the server (or an SMS) really has it.
+      Alert.alert('SOS started', 'Saved on this phone and being sent now by internet and SMS. Watch the status under the red SOS button. If it says NOT delivered, call 112.');
     } catch (e) {
       Alert.alert('SOS could not be saved', `${e?.message ?? e}. Call 112 now.`);
     }
@@ -94,6 +96,9 @@ export default function VoiceSosControl({ user, card }) {
     'ended:timeout': 'Voice SOS switched off after its time ran out.',
     'ended:battery': 'Voice SOS switched off to save battery (10% or less).',
     'ended:error': 'Voice SOS stopped because speech recognition kept failing.',
+    needs_pack: 'No internet and no offline speech pack on this phone, so it cannot listen. Tap "Get offline speech pack" below, then arm it again.',
+    'ended:needs_pack': 'Voice SOS stopped: it needs internet or the offline speech pack. Tap "Get offline speech pack" below.',
+    no_service: 'This phone has no speech-recognition service (install or enable the Google app / Speech Services).',
   }[info.state];
 
   return (
@@ -123,7 +128,15 @@ export default function VoiceSosControl({ user, card }) {
             <Text style={s.btnText}>{active ? 'Turn off voice SOS' : `Arm voice SOS for ${duration} min`}</Text>
           </TouchableOpacity>
           {!!msg && <Text style={s.status}>{msg}</Text>}
-          <Text style={s.fine}>Works while this app is open and the screen is on. It listens only for the time you choose, to save battery.</Text>
+          {(info.state === 'needs_pack' || info.state === 'ended:needs_pack') && (
+            <TouchableOpacity style={[s.btn, { backgroundColor: '#1D4ED8' }]} onPress={async () => {
+              const st = await downloadOfflineSpeechPack('en-IN');
+              Alert.alert('Offline speech pack', st === 'download_success' ? 'Downloaded. You can arm voice SOS now.' : 'Follow the system prompt to download the English offline pack (Settings > Google > Speech if no prompt appeared), then arm voice SOS again.');
+            }} activeOpacity={0.85}>
+              <Text style={s.btnText}>Get offline speech pack</Text>
+            </TouchableOpacity>
+          )}
+          <Text style={s.fine}>Works while this app is open and the screen is on. For use with no signal, install the offline speech pack once while you have internet. It listens only for the time you choose, to save battery.</Text>
         </>
       )}
 

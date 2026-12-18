@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import KeyboardAwareScroll from '../components/KeyboardAwareScroll';
 import { View, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, RefreshControl, Platform, Alert, Share, Modal, Image, KeyboardAvoidingView } from 'react-native';
 import { Text, TextInput, DISPLAY } from '../components/Text';
 import { StatusBar } from 'expo-status-bar';
@@ -394,16 +395,7 @@ function EditCardModal({ card, onClose, onSaved }) {
           </TouchableOpacity>
         </View>
 
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-        <ScrollView
-          contentContainerStyle={{ padding: 24, paddingBottom: 140 }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="interactive"
-          showsVerticalScrollIndicator={false}
-        >
+        <KeyboardAwareScroll contentContainerStyle={{ padding: 24, paddingBottom: 140 }}>
           <SectionHead title="Basic Info" />
           <MLabel text="Full Name" />
           <MInput value={fullName} onChange={setFullName} placeholder="Full name" />
@@ -470,8 +462,7 @@ function EditCardModal({ card, onClose, onSaved }) {
               : <Text style={m.submitBtnText}>Save Changes</Text>
             }
           </TouchableOpacity>
-        </ScrollView>
-        </KeyboardAvoidingView>
+        </KeyboardAwareScroll>
       </View>
     </Modal>
   );

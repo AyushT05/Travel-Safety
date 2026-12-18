@@ -14,6 +14,7 @@
 import { AppState, Vibration } from 'react-native';
 import { RecitationDetector } from './voiceKeyword';
 import { getDeviceStatus } from './deviceStatus';
+import NetInfo from '@react-native-community/netinfo';
 
 let SR = null;
 try { SR = require('expo-speech-recognition'); } catch { SR = null; }
@@ -26,6 +27,45 @@ const MAX_QUIET_DELAY_MS = 5000;
 const MAX_ERRORS = 8;
 const BATTERY_FLOOR = 10;
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pre-flight: can this phone recognise speech, and can it do so OFFLINE?
+//   * Android only recognises speech without internet if an offline language pack is installed (Settings > Google >
+//     Speech / "Offline speech recognition"). Without it, the recogniser quietly falls back to the network and fails
+//     the moment there is no signal, which looks like "voice SOS does nothing".
+//   * Returns { available, onDeviceReady, locale, installed, service }.
+const PREFERRED_LOCALES = ['en-IN', 'en-US', 'en-GB', 'en-AU'];
+
+export async function voiceSosPreflight() {
+  if (!M) return { available: false, reason: 'unsupported' };
+  let available = true;
+  try { available = M.isRecognitionAvailable ? !!M.isRecognitionAvailable() : true; } catch { available = true; }
+  if (!available) return { available: false, reason: 'no_service' };
+  let installed = [];
+  try {
+    const r = await M.getSupportedLocales?.({});
+    installed = r?.installedLocales || [];
+  } catch { installed = []; }
+  const locale = PREFERRED_LOCALES.find((l) => installed.includes(l))
+    || installed.find((l) => /^en[-_]/i.test(l)) || null;
+  let onDevice = false;
+  try { onDevice = !!M.supportsOnDeviceRecognition?.(); } catch { onDevice = false; }
+  return { available: true, onDeviceReady: onDevice && !!locale, locale, installed };
+}
+
+// Opens the system dialog / downloads the offline English pack. Returns the library's status string.
+export async function downloadOfflineSpeechPack(locale = 'en-IN') {
+  try {
+    const r = await M?.androidTriggerOfflineModelDownload?.({ locale });
+    return r?.status || 'unknown';
+  } catch (e) { return `error:${String(e?.message || e)}`; }
+}
+
+export async function isOnline() {
+  const n = await NetInfo.fetch().catch(() => null);
+  return !!n && n.isConnected !== false && n.isInternetReachable !== false;
+}
+
 export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus }) {
   const detector = new RecitationDetector({ keyword, required: 2, windowMs: 15000 });
   let armed = false, paused = false, triggered = false;
@@ -35,6 +75,8 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
   // of failures we stop asking for on-device and let the OS use its network recogniser instead, so a
   // missing on-device model does not silently keep voice SOS from ever listening.
   let onDeviceOk = true;
+  let pre = null;            // result of voiceSosPreflight() taken when arming
+  let lastErrorCode = null;
 
   const status = (s, extra = {}) => { try { onStatus?.({ state: s, remainingMs: Math.max(0, deadline - Date.now()), ...extra }); } catch { /* UI bug must not stop listening */ } };
   const clear = () => { clearTimeout(restartTimer); restartTimer = null; };
@@ -58,9 +100,14 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
       M.addListener('error', (e) => {
         const code = e?.error;
         if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return;   // normal: 'end' follows
+        lastErrorCode = code || null;
         errors += 1;
-        if (onDeviceOk && errors >= 2) onDeviceOk = false;   // fall back to the network recogniser
-        if (errors >= MAX_ERRORS) { stop('error', { message: e?.message || code }); return; }
+        // No internet AND no offline pack: retrying can never work. Say so instead of spinning for minutes.
+        if ((code === 'network' || code === 'server' || code === 'language-not-supported' || code === 'service-not-allowed') && !pre?.onDeviceReady) {
+          stop('needs_pack', { code, message: e?.message || code }); return;
+        }
+        if (onDeviceOk && errors >= 2 && !(code === 'network')) onDeviceOk = false;   // fall back to the network recogniser (needs internet)
+        if (errors >= MAX_ERRORS) { stop('error', { message: e?.message || code, code }); return; }
         schedule(Math.min(30000, 1000 * 2 ** errors));
       }),
     ];
@@ -71,9 +118,9 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
   async function startSession() {
     if (!armed || paused || triggered) return;
     try {
-      const onDevice = onDeviceOk && !!M.supportsOnDeviceRecognition?.();
+      const onDevice = onDeviceOk && !!pre?.onDeviceReady;
       M.start({
-        lang: 'en-IN', interimResults: true, continuous: true, maxAlternatives: 3,
+        lang: pre?.locale || 'en-IN', interimResults: true, continuous: true, maxAlternatives: 3,
         requiresOnDeviceRecognition: onDevice, contextualStrings: [keyword],
       });
       errors = Math.max(0, errors - 1);
@@ -108,6 +155,10 @@ export function createVoiceSos({ keyword, durationMin = 30, onTrigger, onStatus 
     if (!M) { status('unsupported'); return false; }
     const perm = await M.requestPermissionsAsync();
     if (!perm?.granted) { status('denied'); return false; }
+    pre = await voiceSosPreflight();
+    if (!pre.available) { status(pre.reason === 'no_service' ? 'no_service' : 'unsupported'); return false; }
+    // Offline right now and no offline pack: it would never hear anything. Tell the traveller what to do.
+    if (!pre.onDeviceReady && !(await isOnline())) { status('needs_pack', { offline: true }); return false; }
     armed = true; paused = false; triggered = false; errors = 0; quietSessions = 0; onDeviceOk = true;
     detector.reset();
     deadline = Date.now() + durationMin * 60000;
