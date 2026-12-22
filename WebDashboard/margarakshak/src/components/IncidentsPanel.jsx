@@ -22,6 +22,8 @@ const SOS_SOURCE = {
   app: "Manual SOS from the app",
   sms: "Manual SOS sent by SMS (phone had no data connection)",
   manual: "Manual SOS",
+  fall: "Automatic SOS: fall detected, not cancelled",
+  voice: "Voice SOS (secret phrase)",
   system: "Automatic alert",
   auto: "Automatic alert: detected by the safety agent (no button pressed)",
 };
