@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 
 export default function LoginPage() {
@@ -24,7 +25,7 @@ export default function LoginPage() {
     setError(""); setLoading(true);
     const { error } = await supabase.auth.signUp({
       email, password,
-      options: { data: { full_name: name } }
+      options: { data: { full_name: name }, emailRedirectTo: `${window.location.origin}/dashboard` }
     });
     if (error) setError(error.message);
     else setMessage("Check your email to confirm your account!");
@@ -34,7 +35,7 @@ export default function LoginPage() {
   async function handleGoogle() {
     await supabase.auth.signInWithOAuth({
       provider: "google",
-      options: { redirectTo: window.location.origin }
+      options: { redirectTo: `${window.location.origin}/dashboard` }
     });
   }
 
@@ -45,7 +46,7 @@ export default function LoginPage() {
     <div className="auth-root">
       {/* BRAND PANEL */}
       <section className="auth-art" aria-hidden="false">
-        <img className="auth-logo" src="/logo-full-light.png" alt="Margarakshak" />
+        <Link to="/" aria-label="Margarakshak home"><img className="auth-logo" src="/logo-full-light.png" alt="Margarakshak" /></Link>
 
         <svg className="auth-map" viewBox="0 0 520 380" role="img" aria-label="A traveller's route across a map with a geofenced zone">
           <g className="auth-contours" fill="none" stroke="currentColor" strokeWidth="1">

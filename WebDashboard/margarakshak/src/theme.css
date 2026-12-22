@@ -297,7 +297,7 @@ aside { background: var(--surface); border-right: 1px solid var(--border); }
      under that : the layers sheet, scrolling inside its own height
      bottom     : a slim info dock
    ========================================================== */
-.map-area { --gap: 16px; --dock-h: 112px; --col-w: 188px; --col-top: 16px; }
+.map-area { --gap: 16px; --dock-h: 112px; --col-w: 236px; --col-top: 16px; --col-bottom: 270px; }
 
 /* right-hand action column */
 .map-controls, .map-actions { position: absolute; right: var(--gap); width: var(--col-w); z-index: 900; display: flex; flex-direction: column; gap: 8px; }
@@ -308,7 +308,7 @@ aside { background: var(--surface); border-right: 1px solid var(--border); }
 
 /* layers sheet hangs from its button, scrolls inside the free height */
 .rl-panel, .rl-panel.collapsed { display: flex; flex-direction: column; }
-.rl-panel { right: var(--gap); top: calc(var(--col-top) + 50px + 3 * 50px + 4px); width: var(--col-w); width: 316px; max-height: calc(100% - var(--col-top) - 200px - var(--dock-h) - var(--gap) * 2); }
+.rl-panel { right: var(--gap); top: calc(var(--col-bottom) + 10px); width: min(316px, calc(100% - var(--gap) * 2)); max-height: max(160px, calc(100% - var(--col-bottom) - 10px - var(--dock-h) - var(--gap) * 2)); }
 .rl-head { flex: none; }
 .rl-body { flex: 1; min-height: 0; max-height: none; overflow-y: auto; }
 
@@ -347,8 +347,8 @@ aside { background: var(--surface); border-right: 1px solid var(--border); }
 
 /* ── Panels stay above the live dock and scroll inside the space that is left ──
    --dock-h is measured in DevicePanel.jsx (fallback 112px from the .map-area rule above). */
-.map-travel-card-panel { max-height: calc(100% - var(--dock-h) - var(--gap) * 3); overflow: hidden; display: flex; flex-direction: column; }
+.map-travel-card-panel { bottom: auto; max-height: calc(100% - var(--dock-h) - var(--gap) * 3); overflow: hidden; display: flex; flex-direction: column; }
 .map-travel-card-panel .travel-detail { flex: 1 1 auto; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; }
-.rl-panel { max-height: calc(100% - var(--col-top) - 200px - var(--dock-h) - var(--gap) * 2); }
+.rl-panel { max-height: max(160px, calc(100% - var(--col-bottom) - 10px - var(--dock-h) - var(--gap) * 2)); }
 .rl-panel .rl-body { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; }
 .minimized-travel-card { max-width: calc(100% - 80px); }

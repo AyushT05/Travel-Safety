@@ -94,6 +94,18 @@ export default function App() {
 
   const [safetyOpen, setSafetyOpen] = useState(false);
 
+  // Only one sheet is open at a time: opening any of them closes the others, so panels never stack on top of each other.
+  const closeSheets = () => {
+    setShowAlertsPanel(false); setShowIncidents(false); setShowAgent(false);
+    setNearbyTarget(null); setSafetyOpen(false); setShowIdPanel(false); setShowMapLayers(false);
+  };
+  const openAlerts = () => { closeSheets(); setShowAlertsPanel(true); };
+  const openIncidents = () => { closeSheets(); setShowIncidents(true); };
+  const openAgent = () => { closeSheets(); setShowAgent(true); };
+  const openIds = () => { closeSheets(); setShowIdPanel(true); };
+  const openNearby = (target) => { closeSheets(); setNearbyTarget(target); };
+  const openSafety = () => { closeSheets(); setSafetyOpen(true); };
+
   const [travelCards, setTravelCards] =
     useState([]);
   const mappedDevices = useMemo(() => {
@@ -209,11 +221,11 @@ export default function App() {
         devices={devices}
         travelCards={travelCards}
         openAlertsCount={openCount}
-        onOpenAlerts={() => setShowAlertsPanel(true)}
+        onOpenAlerts={openAlerts}
         urgentIncidentCount={urgentCount}
-        onOpenIncidents={auth?.role === "admin" ? () => setShowIncidents(true) : undefined}
+        onOpenIncidents={auth?.role === "admin" ? openIncidents : undefined}
         agentAttention={agent.attention}
-        onOpenAgent={auth?.role === "admin" ? () => setShowAgent(true) : undefined}
+        onOpenAgent={auth?.role === "admin" ? openAgent : undefined}
       />
 
       <div className="layout">
@@ -222,9 +234,7 @@ export default function App() {
           devices={devices}
           selected={selected}
           onSelect={setSelected}
-          onManageIds={() =>
-            setShowIdPanel(true)
-          }
+          onManageIds={openIds}
           travelCards={travelCards}
           safetyAssessments={safetyAssessments}
           onDeleteCompletedCard={deleteCompletedCard}
@@ -264,12 +274,12 @@ export default function App() {
             name={selected}
             travelCards={travelCards}
             activity={pickActivity(activity, devices[selected], devices[selected]?.userId)}
-            onOpenNearby={setNearbyTarget}
+            onOpenNearby={openNearby}
             safetyAssessment={safetyAssessments[selected]}
             insight={tripInsights[selected]}
             silence={silences[selected]}
-            onOpenSafety={() => setSafetyOpen(true)}
-            onToggleLayers={() => setShowMapLayers((open) => !open)}
+            onOpenSafety={openSafety}
+            onToggleLayers={() => { if (showMapLayers) setShowMapLayers(false); else { closeSheets(); setShowMapLayers(true); } }}
             mapLayersOpen={showMapLayers}
           />
           {selectedCard && (

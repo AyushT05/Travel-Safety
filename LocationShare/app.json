@@ -18,7 +18,8 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#F2F7F3"
+        "backgroundColor": "#F2F7F3",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png"
       },
       "package": "com.ayusht05.locationshare",
       "softwareKeyboardLayoutMode": "resize",

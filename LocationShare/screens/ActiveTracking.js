@@ -258,17 +258,19 @@ export default function ActiveTracking({ user, card, onStop }) {
         <View style={{ width: 40 }} />
       </View>
 
-      <View style={{ paddingHorizontal: 20, marginBottom: 4 }}>
+      {/* SOS stays pinned: it must be reachable at any scroll position. Everything else scrolls together. */}
+      <View style={s.sosDock}>
         <PanicButton user={user} travelCardId={card.id}
           contacts={card.emergency_contacts || []} travellerName={card.full_name} />
-        <VoiceSosControl user={user} card={card} />
-        <FallDetectionControl user={user} card={card} isSharing={isSharing}
-          speedMps={locationData?.speed} speedAt={locationData?.observedAt ?? locationData?.timestamp} />
-        <CoverageAheadBanner card={card} locationData={locationData} isSharing={isSharing} />
-        <OfflineHelp user={user} card={card} locationData={locationData} />
       </View>
 
-      <View style={{ paddingHorizontal: 20, marginBottom: 4 }}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 96 }}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+      >
         <GeofenceBanner userId={user.id} isSharing={isSharing} />
         <AiNotice user={user} travelCardId={card.id} isSharing={isSharing} />
         <SafetyBanner
@@ -278,12 +280,12 @@ export default function ActiveTracking({ user, card, onStop }) {
           travelCardId={card.id}
           isSharing={isSharing}
         />
-      </View>
+        <VoiceSosControl user={user} card={card} />
+        <FallDetectionControl user={user} card={card} isSharing={isSharing}
+          speedMps={locationData?.speed} speedAt={locationData?.observedAt ?? locationData?.timestamp} />
+        <CoverageAheadBanner card={card} locationData={locationData} isSharing={isSharing} />
+        <OfflineHelp user={user} card={card} locationData={locationData} />
 
-      <ScrollView
-        contentContainerStyle={{ padding: 20, paddingBottom: 48 }}
-        showsVerticalScrollIndicator={false}
-      >
         {legStatus === 'paused' && !isSharing && (
           <View style={s.pausedBox}>
             <Feather name="pause-circle" size={18} color="#1D4ED8" />
@@ -466,8 +468,9 @@ function InfoRow({ label, value }) {
 const s = StyleSheet.create({
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingTop: TOP_INSET, paddingBottom: 16,
+    paddingHorizontal: 20, paddingTop: TOP_INSET, paddingBottom: 12,
   },
+  sosDock: { paddingHorizontal: 20, paddingBottom: 6, backgroundColor: '#F2F7F3' },
   backBtn: {
     width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff',
     alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#DAE6DD',

@@ -59,16 +59,25 @@ export default function DevicePanel({
   // The dock grows and shrinks (the AI analysis card is tall). Publish its REAL height so the travel card and the map
   // layers panel stop above it instead of sliding underneath (theme.css used to assume a fixed 112px).
   const dockRef = useRef(null);
+  const actionsRef = useRef(null);
+  const hasDevice = Boolean(device);
+  // Runs when the dock actually mounts (it does not exist until a traveller is selected), and keeps two numbers fresh:
+  //   --dock-h      height of the dock, so the travel card and layers sheet stop above it
+  //   --col-bottom  bottom edge of the right-hand button column, so the layers sheet hangs exactly under it
   useEffect(() => {
-    const el = dockRef.current;
-    const area = el?.closest(".map-area");
-    if (!el || !area || typeof ResizeObserver === "undefined") return undefined;
-    const publish = () => area.style.setProperty("--dock-h", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    const dock = dockRef.current, actions = actionsRef.current;
+    const area = dock?.closest(".map-area");
+    if (!hasDevice || !dock || !actions || !area || typeof ResizeObserver === "undefined") return undefined;
+    const publish = () => {
+      const top = area.getBoundingClientRect().top;
+      area.style.setProperty("--dock-h", `${Math.ceil(dock.getBoundingClientRect().height)}px`);
+      area.style.setProperty("--col-bottom", `${Math.ceil(actions.getBoundingClientRect().bottom - top)}px`);
+    };
     publish();
     const ro = new ResizeObserver(publish);
-    ro.observe(el);
-    return () => { ro.disconnect(); area.style.removeProperty("--dock-h"); };
-  }, []);
+    ro.observe(dock); ro.observe(actions); ro.observe(area);
+    return () => { ro.disconnect(); area.style.removeProperty("--dock-h"); area.style.removeProperty("--col-bottom"); };
+  }, [hasDevice]);
 
   if (!device) return null;
   const card = cardForDevice(travelCards, name, device);
@@ -78,7 +87,7 @@ export default function DevicePanel({
 
   return (
     <>
-      <div className="map-actions">
+      <div className="map-actions" ref={actionsRef}>
       <button className="nearby-trigger-btn" onClick={() => onOpenNearby?.({ lat: device.lastLatlng?.[0], lon: device.lastLatlng?.[1], name: displayName })}>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>
