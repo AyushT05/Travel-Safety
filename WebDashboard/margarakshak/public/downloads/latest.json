@@ -1,3 +1,9 @@
 {
-  "available": false
+  "available": true,
+  "version": "1.0.1",
+  "file": "Margarakshak-1.0.1.apk",
+  "size": 79923676,
+  "sha256": "97e2ccc83f09d8346f9008c9def533be84560d6249f91ddbd36bc831f2a767c5",
+  "updatedAt": "2026-12-22T04:51:54.857Z",
+  "url": "https://github.com/AyushT05/Travel-Safety/releases/download/v1.0.1/Margarakshak-1.0.1.apk"
 }
